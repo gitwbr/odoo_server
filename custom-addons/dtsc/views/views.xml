@@ -107,7 +107,7 @@
 	<!-- <record model="ir.actions.act_url" id="dtsc.action_url_order">
       <field name="name">開啟網頁下單</field>
 	  <field name="type">ir.actions.act_url</field>
-      <field name="url">http://43.153.210.49:8069/checkout</field>
+      <field name="url">/checkout</field>
     </record> -->
 	<record id="action_checkout" model="ir.actions.act_url">
 		<field name="name">Checkout Page</field>

@@ -17,8 +17,7 @@ odoo.define('dtsc.website_custom', function (require) {
         ".o_wsale_image_viewer img",
     ].join(", ");
 
-    const blockWebsiteContextMenu = ["shop.coinimaging.com.tw", "coinimaging.euhon.com"].includes(window.location.hostname)
-        && document.documentElement.hasAttribute("data-website-id");
+    const blockWebsiteContextMenu = document.documentElement.hasAttribute("data-website-id");
 
     document.addEventListener("contextmenu", (ev) => {
         if (document.body.classList.contains("editor_enable")) {

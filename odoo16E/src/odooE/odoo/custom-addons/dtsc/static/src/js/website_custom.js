@@ -17,8 +17,7 @@ odoo.define('dtsc.website_custom', function (require) {
         ".o_wsale_image_viewer img",
     ].join(", ");
 
-    const blockWebsiteContextMenu = ["shop.coinimaging.com.tw", "coinimaging.euhon.com"].includes(window.location.hostname)
-        && document.documentElement.hasAttribute("data-website-id");
+    const blockWebsiteContextMenu = document.documentElement.hasAttribute("data-website-id");
 
     document.addEventListener("contextmenu", (ev) => {
         if (document.body.classList.contains("editor_enable")) {
@@ -29,18 +28,6 @@ odoo.define('dtsc.website_custom', function (require) {
             ev.preventDefault();
         }
     }, true);
-
-    if (window.location.hostname === "coinimaging.euhon.com" && !document.body.classList.contains("editor_enable")) {
-        const categories = new Set(["/shop/category/1", "/shop/category/2", "/shop/category/3"]);
-        const cards = document.querySelectorAll(
-            '#wrap .s_three_columns a[href^="https://shop.coinimaging.com.tw/shop/category/"]'
-        );
-        for (const card of cards) {
-            if (categories.has(card.pathname) && card.querySelector("img.card-img-top")) {
-                card.href = card.pathname + card.search + card.hash;
-            }
-        }
-    }
 
     publicWidget.registry.WebsiteSale.include({
         init: function () {

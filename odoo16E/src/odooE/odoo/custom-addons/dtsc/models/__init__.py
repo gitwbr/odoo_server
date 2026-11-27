@@ -50,3 +50,4 @@ from . import overview_dashboard
 from . import website_nav_patch
 from . import cut_svg
 from . import asset
+from . import website_local_urls

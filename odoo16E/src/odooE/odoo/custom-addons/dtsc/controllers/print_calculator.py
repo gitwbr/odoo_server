@@ -1,0 +1,68 @@
+import math
+
+from odoo import http
+from odoo.http import request
+from odoo.tools.safe_eval import safe_eval
+
+from .main import Checkout
+
+
+class PrintCalculator(Checkout):
+    def _calculator_quotations(self, partner):
+        if not partner or not partner.customclass_id:
+            return request.env['dtsc.quotation'].sudo().browse()
+        return request.env['dtsc.quotation'].sudo().search([
+            ('customer_class_id', '=', partner.customclass_id.id),
+            ('product_id.sale_ok', '=', True),
+            ('product_id.active', '=', True),
+        ])
+
+    @http.route('/print-area-calculator', type='http', auth='public', website=True, sitemap=True)
+    def print_area_calculator(self, **kwargs):
+        partner = self._get_frontend_partner()
+        if not partner:
+            # Preserve the existing Website Builder page, including its scripts
+            # and calculation history, instead of rendering the member template.
+            page = request.env['ir.http']._serve_page()
+            return page if page is not False else request.not_found()
+        return request.render('dtsc.print_area_calculator', {
+            'is_member': bool(partner),
+            'show_price': bool(partner) and self._get_custom_login_role() != 'sub',
+            'materials': self._calculator_quotations(partner).mapped('product_id').sorted('name'),
+        }, headers={'Cache-Control': 'no-store'})
+
+    @http.route('/dtsc/print-area-calculator/estimate', type='json', auth='public', website=True)
+    def print_area_estimate(self, width=None, height=None, quantity=None, product_id=None):
+        partner = self._get_frontend_partner()
+        if not partner or self._get_custom_login_role() == 'sub':
+            return {'error': '目前帳號無法查看會員估價。'}
+        try:
+            width, height, quantity = float(width), float(height), float(quantity)
+            if not all(math.isfinite(v) and v > 0 for v in (width, height, quantity)):
+                raise ValueError()
+            if width > 100000 or height > 100000 or quantity > 100000 or not quantity.is_integer():
+                raise ValueError()
+            product_id = int(product_id)
+        except (ValueError, TypeError, OverflowError):
+            return {'error': '請輸入有效尺寸及正整數數量。'}
+        quotation = self._calculator_quotations(partner).filtered(
+            lambda q: q.product_id.id == product_id)[:1]
+        if not quotation or not math.isfinite(quotation.base_price) or quotation.base_price <= 0:
+            return {'error': '此材質尚無可用報價，請洽客服。'}
+        conversion = request.env['dtsc.unit_conversion'].sudo().search([
+            ('name', '=', '單位轉換計算(才數)'),
+        ], limit=1)
+        try:
+            units = float(safe_eval(conversion.conversion_formula or '', {
+                'param1': width, 'param2': height,
+            }))
+            if not math.isfinite(units) or units <= 0:
+                raise ValueError()
+        except Exception:
+            return {'error': '才數換算設定暫時無法使用，請洽客服。'}
+        # Match checkout's normal per-piece rounding (mergecai=False).
+        billable = math.ceil(units)
+        amount = billable * int(quantity) * quotation.base_price
+        if not math.isfinite(amount):
+            return {'error': '估價超出範圍，請洽客服。'}
+        return {'units': billable, 'amount': amount}

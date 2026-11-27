@@ -1,3 +1,4 @@
+from markupsafe import escape
 #!/usr/bin/python3
 # @Time    : 2021-11-23
 # @Author  : Kevin Kong (kfx2007@163.com)
@@ -2759,10 +2760,10 @@ class Checkout(models.Model):
                 raw_data = f"{install_name}{self.customer_id.id}"
                 token = hashlib.sha256(raw_data.encode('utf-8')).hexdigest()
                 
-                domain = request.httprequest.host
+                login_url = self.get_base_url().rstrip('/') + '/custom/login'
                 mailstring = '<p>親愛的客戶：</p>'
                 mailstring += '<p>您可以通過以下鏈接登錄我們的訂單查詢系統，使用您的統編作爲帳號和密碼：</p>'
-                mailstring += f'<a href="https://{domain}/custom/login">點擊此處登錄</a>'
+                mailstring += '<a href="%s">點擊此處登錄</a>' % escape(login_url)
                 mailstring += '<p>如過有任何問題，請聯係我們。</p>'
                 
                 print(mailstring)

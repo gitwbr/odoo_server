@@ -73,7 +73,7 @@ odoo.define('dtsc.checkout', function (require) {
                     alert(Folder)  */
                     try {
                         let response = await $.ajax({  
-                            url: 'http://43.156.27.132/upload.php',
+                            url: '/upload.php',
                             type: 'POST',
                             data: formData,
                             contentType: false,
@@ -133,7 +133,7 @@ odoo.define('dtsc.checkout', function (require) {
 
                     try {
                         let response = await $.ajax({  // 添加 await 关键字
-                            url: 'http://43.156.27.132/upload.php',
+                            url: '/upload.php',
                             type: 'POST',
                             data: formData,
                             contentType: false, // 不要设置内容类型，让浏览器自动设置

@@ -51,3 +51,5 @@ from . import overview_dashboard
 from . import cut_svg
 from . import asset
 #from . import purchase_order
+
+from . import website_local_urls

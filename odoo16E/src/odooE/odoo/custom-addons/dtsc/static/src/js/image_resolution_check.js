@@ -2,6 +2,7 @@ odoo.define('dtsc.image_resolution_check', function (require) {
     'use strict';
 
     var publicWidget = require('web.public.widget');
+    var ajax = require('web.ajax');
 
     var PDF_JS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
     var PDF_WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -72,7 +73,28 @@ odoo.define('dtsc.image_resolution_check', function (require) {
             this.$previewContainer = this.$('.o_resolution_preview_container');
             this.$imagePreview = this.$('.o_resolution_image_preview');
 
+            this.isMember = false;
+            this.isProcessing = false;
+            this.previewFits = false;
+            this.$orderEntry = $('<div>', {class: 'o_resolution_order_entry mt-3 d-none'});
+            this.$orderEntry.append($('<p>', {class: 'text-muted mb-2'}).text(
+                '目前尺寸未超過此頁預覽的像素範圍（72 DPI），不代表完整印前檢測通過。前往下單後請重新選擇檔案。'
+            ));
+            this.$orderEntry.append($('<a>', {class: 'o_resolution_order_button', href: '/public_web_order'}).text('前往會員網頁下單'));
+            this.$previewContainer.after(this.$orderEntry);
+            var self = this;
+            ajax.jsonRpc('/my/user_info_client', 'call', {}).then(function (info) {
+                if (self.isDestroyed()) { return; }
+                self.isMember = !!(info && info.id && !info.error);
+                self._updateOrderEntry();
+            }).catch(function () {
+                // Keep the original public tool available when member lookup fails.
+            });
             return this._super.apply(this, arguments);
+        },
+
+        _updateOrderEntry: function () {
+            this.$orderEntry.toggleClass('d-none', !(this.isMember && !this.isProcessing && this.previewFits));
         },
 
         _preventDefaults: function (ev) {
@@ -111,16 +133,23 @@ odoo.define('dtsc.image_resolution_check', function (require) {
         },
 
         _processFile: function (file) {
+            if (this.isProcessing) { return; }
             var self = this;
             this._resetTool();
+            this.isProcessing = true;
+            this.$fileInput.prop('disabled', true);
             this.$loading.show();
 
             this._readFile(file).then(function () {
+                self.isProcessing = false;
                 self._displayFileInfo(file);
             }).catch(function (error) {
                 console.error(error);
                 window.alert('處理檔案時發生錯誤，請確認檔案格式是否正確。');
             }).finally(function () {
+                self.isProcessing = false;
+                self.$fileInput.prop('disabled', false);
+                self._updateOrderEntry();
                 self.$loading.hide();
             });
         },
@@ -220,12 +249,15 @@ odoo.define('dtsc.image_resolution_check', function (require) {
         },
 
         _updatePreview: function () {
+            this.previewFits = false;
+            this._updateOrderEntry();
+            if (this.isProcessing) { return; }
             if (!this.originalWidthPx || !this.$targetWidth.val()) {
                 return;
             }
 
             var targetWidthCm = parseFloat(this.$targetWidth.val());
-            if (isNaN(targetWidthCm) || targetWidthCm <= 0) {
+            if (!Number.isFinite(targetWidthCm) || targetWidthCm <= 0) {
                 this.$targetHeight.val('');
                 return;
             }
@@ -245,10 +277,14 @@ odoo.define('dtsc.image_resolution_check', function (require) {
                 this.$warning.show();
             } else {
                 this.$warning.hide();
+                this.previewFits = true;
             }
+            this._updateOrderEntry();
         },
 
         _resetTool: function () {
+            this.previewFits = false;
+            this._updateOrderEntry();
             this.originalWidthPx = 0;
             this.originalHeightPx = 0;
             this.$infoBox.hide();

@@ -44,6 +44,7 @@
         'views/checkout.xml',
         'views/order.xml',
         'views/public_web_order.xml',
+        'views/print_area_calculator.xml',
         'views/image_resolution_check.xml',
         'views/ai_file_check.xml',
         'views/ai_member_check.xml',
@@ -141,7 +142,9 @@
             'dtsc/static/src/css/overview_dashboard_native.css',
             'dtsc/static/src/css/asset_usage_dashboard.css',
         ],
-        'web.assets_frontend': [            
+        'web.assets_frontend': [
+            'dtsc/static/src/js/print_area_calculator.js',
+            'dtsc/static/src/css/print_area_calculator.css',
             'dtsc/static/src/js/checkout.js',
             'dtsc/static/src/js/order.js',
             'dtsc/static/src/js/file_name_helper.js',

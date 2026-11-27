@@ -308,7 +308,7 @@ class Installproduct(models.Model):
             urls = json.loads(record.image_urls)
             imgs = ''.join([
                 f'<div style="display:inline-block;">'
-                f'<img src=https://localhost/uploads_makein/{url} width="150" height="auto"/>'
+                f'<img src=/uploads_makein/{url} width="150" height="auto"/>'
                 # f'<button type="button" onclick="odoo.define(\'dtsc.makein\',function(require){{'
                 # f'var rpc=require(\'web.rpc\')'
                 # f'rpc.query({{'

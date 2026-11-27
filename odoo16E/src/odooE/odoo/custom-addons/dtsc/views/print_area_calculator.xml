@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+  <template id="print_area_calculator" name="大圖才數計算機">
+    <t t-call="website.layout">
+      <div id="wrap" class="dtsc-print-calculator" t-att-data-member="'1' if is_member else '0'" t-att-data-price="'1' if show_price else '0'">
+        <section class="pc-card">
+          <header class="pc-header">
+            <h2>COIN IMAGING</h2><p>科影數位影像</p>
+            <h1><t t-if="is_member">大圖輸出線上估價</t><t t-else="">大圖才數計算機</t></h1>
+            <p class="mb-0"><t t-if="is_member">輸入尺寸，快速試算製作費用</t><t t-else="">輸入尺寸，快速計算輸出才數</t></p>
+          </header>
+          <form class="pc-form">
+            <div class="pc-grid">
+              <label for="pc-width">寬度（cm）<input id="pc-width" name="width" type="number" min="0.01" max="100000" step="any" value="120" required="required"/></label>
+              <label for="pc-height">高度（cm）<input id="pc-height" name="height" type="number" min="0.01" max="100000" step="any" value="240" required="required"/></label>
+              <t t-if="is_member">
+                <label for="pc-material">輸出材質<select id="pc-material" name="product_id"><option value="">請選擇材質</option><t t-foreach="materials" t-as="material"><option t-att-value="material.id"><t t-esc="material.name"/></option></t></select></label>
+                <label for="pc-quantity">製作數量<input id="pc-quantity" name="quantity" type="number" min="1" max="100000" step="1" value="1" required="required"/></label>
+              </t>
+            </div>
+            <div class="pc-results" aria-live="polite">
+              <div><span>單件輸出才數</span><strong class="pc-units">—</strong></div>
+              <div t-if="is_member"><span>預估輸出費用</span><strong class="pc-amount"><t t-if="show_price">請選擇材質</t><t t-else="">此帳號不顯示價格</t></strong></div>
+            </div>
+            <p class="pc-status" role="status"></p>
+            <button t-if="not is_member" type="submit" class="pc-button">計算才數並記錄</button>
+          </form>
+          <a t-if="is_member" class="pc-button" href="/public_web_order">前往會員網頁下單</a>
+          <a t-else="" class="pc-button pc-secondary" href="/web/login?redirect=/print-area-calculator">會員登入查看估價</a>
+          <p class="pc-note"><t t-if="is_member">依會員材質基本報價與系統才數公式試算，單件才數無條件進位後乘以數量。未含最低消費調整、稅金、加工、配件、施工及運費，非正式報價，實際金額以下單確認為準。</t><t t-else="">以 30 × 30 cm 為一才，無條件進位，不滿一才以一才計算。最多保留 10 筆計算歷史。</t></p>
+          <div t-if="not is_member" class="pc-history"><h3>計算歷史</h3><ol></ol></div>
+        </section>
+      </div>
+    </t>
+  </template>
+</odoo>

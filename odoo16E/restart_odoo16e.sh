@@ -23,6 +23,7 @@
 #   --help                顯示完整用法，不執行重啟。
 #
 # 腳本會重啟企業版 Web、AI Gateway 與資料庫，並等待服務健康檢查通過。
+# 升級或啟動失敗時會嘗試恢復服務，仍回傳原失敗狀態；不會自動回滾資料庫。
 # 終端顯示「Restart completed.」表示完成；若顯示錯誤或逾時，請查看輸出日誌。
 #
 set -euo pipefail
@@ -140,6 +141,40 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Once shutdown starts, failures must attempt service recovery before exiting.
+# Recovery starts the existing application; it does not roll back an upgrade.
+RECOVERY_NEEDED=false
+recover_on_exit() {
+  local original_status=$?
+  local recovery_deadline
+  trap - EXIT
+  if [[ "$RECOVERY_NEEDED" != true || "$original_status" -eq 0 ]]; then
+    return "$original_status"
+  fi
+
+  echo "Restart/upgrade failed (exit $original_status). Attempting service recovery..." >&2
+  if "$BASE_DIR/start_odoo16e.sh"; then
+    recovery_deadline=$((SECONDS + WAIT_SECONDS))
+    while (( SECONDS < recovery_deadline )); do
+      if curl -fsS --connect-timeout 3 --max-time 5 "$HEALTH_URL" >/dev/null 2>&1 &&
+         curl -fsS --connect-timeout 3 --max-time 5 "$AI_GATEWAY_HEALTH_URL" >/dev/null 2>&1; then
+        echo "Services recovered. The requested restart/upgrade FAILED; no database rollback was performed." >&2
+        exit "$original_status"
+      fi
+      sleep 2
+    done
+    echo "Recovery health checks failed. Manual investigation is required." >&2
+  else
+    echo "Service recovery could not start. Manual investigation is required." >&2
+  fi
+  docker logs --tail 100 "$WEB_NAME" >&2 || true
+  docker logs --tail 50 odoo16e-ai-gateway >&2 || true
+  echo "Upgrade log: $BASE_DIR/logs/odoo.log" >&2
+  exit "$original_status"
+}
+trap recover_on_exit EXIT
+RECOVERY_NEEDED=true
+
 echo "[1/4] Stopping Odoo 16E..."
 "$BASE_DIR/stop_odoo16e.sh"
 
@@ -166,7 +201,7 @@ echo "[4/4] Starting Odoo 16E..."
 
 echo "Waiting for web service..."
 deadline=$((SECONDS + WAIT_SECONDS))
-until curl -fsS "$HEALTH_URL" >/dev/null 2>&1; do
+until curl -fsS --connect-timeout 3 --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; do
   if (( SECONDS >= deadline )); then
     echo "Timed out waiting for $HEALTH_URL" >&2
     docker logs --tail 100 "$WEB_NAME" >&2 || true
@@ -177,7 +212,7 @@ done
 
 echo "Waiting for AI gateway service..."
 deadline=$((SECONDS + WAIT_SECONDS))
-until curl -fsS "$AI_GATEWAY_HEALTH_URL" >/dev/null 2>&1; do
+until curl -fsS --connect-timeout 3 --max-time 5 "$AI_GATEWAY_HEALTH_URL" >/dev/null 2>&1; do
   if (( SECONDS >= deadline )); then
     echo "Timed out waiting for $AI_GATEWAY_HEALTH_URL" >&2
     docker logs --tail 100 odoo16e-ai-gateway >&2 || true
@@ -185,6 +220,8 @@ until curl -fsS "$AI_GATEWAY_HEALTH_URL" >/dev/null 2>&1; do
   fi
   sleep 2
 done
+
+RECOVERY_NEEDED=false
 
 if [[ "$REFRESH_GROUPS" == true ]]; then
   echo "Refreshing dynamic user groups view..."
