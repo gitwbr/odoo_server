@@ -371,6 +371,9 @@ odoo.define('dtsc.public_web_order', function (require) {
       $(document).on('change', '.product_variant', function () {
         debugLog("product_variant选择事件");
         var acc_value = $(this).closest('table').find("select[name='配件'] option:selected").text();
+        if ($(this).is("select[name='配件']") && $(this).find('option:selected').text().includes('易拉展')) {
+          window.alert('【易拉展製圖提醒】工作區域請維持「實際成品尺寸」（例：80×200 cm），勿將出血併入畫板尺寸。請於工作區域外圍延伸「上 3 cm、下 5 cm」出血底色（供安裝固定用，不可含文字）。');
+        }
         var $inputTd = $(this).closest('table').find('td.accessory-input-td');
         var $accessoryInput = $inputTd.find('input#accessory_qty');
         debugLog("acc_value", acc_value)
@@ -665,16 +668,20 @@ if (mismatchMessages.length > 0) {
                 debugLog('Upload response:', response);
                 if (response.success) {
                   // 显示文件尺寸信息
-                  var sizeInfo = response.image_info;
+                  var sizeInfo = response.image_info || response.size_info || {};
                   var filenameSize = sizeInfo.filename_size;
-                  var actualSize = {
-                    width_mm: sizeInfo.width_mm,
-                    height_mm: sizeInfo.height_mm
-                  };
+                  var originalSize = sizeInfo.original_size_text;
+                  if (!originalSize && Number.isFinite(sizeInfo.width_mm) && Number.isFinite(sizeInfo.height_mm)) {
+                      originalSize = `${sizeInfo.width_mm.toFixed(2)}×${sizeInfo.height_mm.toFixed(2)} mm`;
+                  }
 
-                  var sizeMessage = `檔案上傳成功\n` +
-                    `檔案名稱尺寸: ${filenameSize.width_mm.toFixed(2)}×${filenameSize.height_mm.toFixed(2)}mm\n` +
-                    `實際尺寸: ${actualSize.width_mm.toFixed(2)}×${actualSize.height_mm.toFixed(2)}mm`;
+                  var sizeMessage = '檔案上傳成功';
+                  if (filenameSize) {
+                      sizeMessage += `\n要求尺寸：${filenameSize.width_mm.toFixed(2)}×${filenameSize.height_mm.toFixed(2)} mm`;
+                  }
+                  if (originalSize) {
+                      sizeMessage += `\n原稿尺寸：${originalSize}`;
+                  }
 
                   $uploadStatusDiv.html(sizeMessage.replace(/\n/g, '<br>')).css('color', 'green').removeClass('d-none');
                   $progressBar.hide(); // 隐藏进度条

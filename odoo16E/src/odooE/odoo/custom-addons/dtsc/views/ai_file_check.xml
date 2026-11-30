@@ -109,7 +109,7 @@
                                                     id="ai_check_file"
                                                     name="custom_file"
                                                     class="custom-file-input o_dtsc_ai_file"
-                                                    accept=".ai,.pdf,.svg,.jpg,.jpeg,.png,.tif,.tiff,.ps"
+                                                    accept=".ai,.pdf,.svg,.jpg,.jpeg,.png,.tif,.tiff,.ps,.psd"
                                                     required="required"
                                                 />
                                                 <label class="custom-file-label" for="ai_check_file">限制1G，超過請聯繫管理員<br/></label>

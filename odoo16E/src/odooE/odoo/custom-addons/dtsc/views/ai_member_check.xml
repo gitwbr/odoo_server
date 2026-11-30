@@ -760,7 +760,7 @@
                                     <input type="file"
                                            class="o_ai_member_batch_file_input"
                                            multiple="multiple"
-                                           accept=".ai,.pdf,.svg,.jpg,.jpeg,.png,.tif,.tiff,.ps"/>
+                                           accept=".ai,.pdf,.svg,.jpg,.jpeg,.png,.tif,.tiff,.ps,.psd"/>
                                     <button type="button" class="o_ai_member_batch_pick_btn">批量選檔</button>
                                     <label class="o_ai_member_select_all_wrap">
                                         <input type="checkbox" class="o_ai_member_select_all"/>
@@ -813,7 +813,7 @@
                                                         <div class="o_ai_member_file_row">
                                                             <input type="file"
                                                                    class="o_ai_member_file_input"
-                                                                   accept=".ai,.pdf,.svg,.jpg,.jpeg,.png,.tif,.tiff,.ps"/>
+                                                                   accept=".ai,.pdf,.svg,.jpg,.jpeg,.png,.tif,.tiff,.ps,.psd"/>
                                                             <span class="o_ai_member_file_name">尚未選擇檔案</span>
                                                         </div>
                                                         <t t-if="card['current_image_url']">

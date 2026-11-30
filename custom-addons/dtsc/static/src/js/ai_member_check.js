@@ -836,7 +836,10 @@ odoo.define('dtsc.ai_member_check', function (require) {
             $box.find('.o_ai_member_result_title').text(success ? _t('檢測通過') : _t('檢測失敗'));
             $box.find('.o_ai_member_result_message').text(message || '');
             $box.find('.o_ai_member_checked_filename').text(checkedFilename || '-');
-            $box.find('.o_ai_member_actual_size').text(this._formatSize(imageInfo.width_mm, imageInfo.height_mm));
+            var originalSize = imageInfo.original_size_text || this._formatSize(imageInfo.width_mm, imageInfo.height_mm);
+            var $originalSize = $box.find('.o_ai_member_actual_size');
+            $originalSize.text(originalSize);
+            $originalSize.prev('strong').text(_t('原稿尺寸'));
             $box.find('.o_ai_member_actual_pixels').text(pixelText);
             $box.find('.o_ai_member_expected_size').text(this._formatSize(expected.width_mm, expected.height_mm));
             if (!success && blurCheck && blurCheck.overlay_image_base64) {

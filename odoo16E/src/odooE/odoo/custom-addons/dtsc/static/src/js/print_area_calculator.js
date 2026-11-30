@@ -4,10 +4,9 @@ odoo.define('dtsc.print_area_calculator', function (require) {
     const ajax = require('web.ajax');
     publicWidget.registry.PrintAreaCalculator = publicWidget.Widget.extend({
         selector: '.dtsc-print-calculator',
-        events: {'input input': '_update', 'change select': '_update', 'submit form': '_record'},
+        events: {'input input': '_update', 'change select': '_update', 'submit form': '_preventSubmit'},
         start: function () {
             this.revision = 0;
-            this.history = [];
             this._update();
             return this._super.apply(this, arguments);
         },
@@ -45,19 +44,8 @@ odoo.define('dtsc.print_area_calculator', function (require) {
                 });
             }, 250);
         },
-        _record: function (event) {
+        _preventSubmit: function (event) {
             event.preventDefault();
-            const form = this.el.querySelector('form');
-            if (this.el.dataset.member === '1' || !form.reportValidity()) { return; }
-            this.history.unshift(form.elements.width.value + ' × ' + form.elements.height.value + ' cm：' + this.$('.pc-units').text());
-            this.history = this.history.slice(0, 10);
-            const list = this.el.querySelector('.pc-history ol');
-            list.replaceChildren();
-            this.history.forEach(text => {
-                const item = document.createElement('li');
-                item.textContent = text;
-                list.appendChild(item);
-            });
         },
     });
 });

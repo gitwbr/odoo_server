@@ -15,12 +15,16 @@ The enterprise calculator SHALL show identified members a responsive estimate ca
 - **THEN** the calculator does not display a misleading numeric estimate
 
 ### Requirement: Visitor compatibility and member order navigation
-The calculator SHALL retain visitor unit calculation and link members to the existing member web order flow without creating orders during estimation.
+The calculator SHALL use the same estimate card for visitors and members, select visitor quotations only from the uniquely named 非會員網路客 customer class on the server, and link members to the existing order flow without creating orders during estimation.
 
 #### Scenario: Visitor calculates units
 - **WHEN** an unauthenticated visitor enters dimensions
-- **THEN** the original website page, layout, scripts and calculation history remain unchanged, without rendering the member estimate template or disclosing member pricing
+- **THEN** the shared estimate card displays public pricing from 非會員網路客 and the fixed decorative text 會員專屬價：XXXX, without disclosing member pricing
 
 #### Scenario: Member proceeds to ordering
 - **WHEN** a member activates the order button
 - **THEN** the browser opens `/public_web_order` using the existing customer authentication flow
+
+#### Scenario: Missing or ambiguous public class
+- **WHEN** the public class is missing or has multiple exact-name matches
+- **THEN** no quotations are offered and no member class is used as a fallback

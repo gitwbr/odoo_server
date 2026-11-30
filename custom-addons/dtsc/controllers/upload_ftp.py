@@ -4,6 +4,7 @@ from odoo import http, _
 from odoo.http import request, Response
 from ..models.upload_ftp import UploadModel
 from ..utils.ai_blur_detector import AiBlurDetector
+from ..utils.psd_metadata import read_psd_metadata
 import json
 import os
 import datetime
@@ -13,6 +14,7 @@ from PIL import Image
 import xml.etree.ElementTree as ET
 from svglib.svglib import svg2rlg
 import logging
+import math
 import re
 import sys
 import time
@@ -332,6 +334,57 @@ class UploadController(http.Controller):
 
         return {'success': True, 'errors': [], 'has_outlines': has_outlines}
 
+    def _read_image_ppi(self, image):
+        """Return explicit horizontal and vertical PPI when both are usable."""
+        def positive_pair(values, factor=1):
+            if not isinstance(values, (tuple, list)) or len(values) != 2:
+                return None
+            try:
+                x, y = (float(value) * factor for value in values)
+            except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                return None
+            return (x, y) if all(math.isfinite(value) and value > 0 for value in (x, y)) else None
+
+        def tagged_ppi(tags):
+            unit = tags.get(296)  # TIFF and EXIF ResolutionUnit
+            if unit in (2, 3):
+                return positive_pair((tags.get(282), tags.get(283)), 1 if unit == 2 else 2.54)
+            return None
+
+        if image.format == 'TIFF':
+            return tagged_ppi(image.tag_v2)
+        if image.format == 'JPEG':
+            unit = image.info.get('jfif_unit')
+            ppi = None
+            if unit in (1, 2):
+                ppi = positive_pair(image.info.get('jfif_density'), 1 if unit == 1 else 2.54)
+        else:
+            ppi = positive_pair(image.info.get('dpi'))
+
+        # PNG getexif() may decode pixels if no EXIF data was read from the header.
+        if ppi or not image.info.get('exif'):
+            return ppi
+        try:
+            return tagged_ppi(image.getexif())
+        except (OSError, SyntaxError, TypeError, ValueError):
+            return None
+
+    def _original_image_size(self, image):
+        """Return dimensions in millimetres, without inventing a print size."""
+        if image.format == 'EPS':
+            # Preserve the existing point conversion for PostScript.
+            return image.width * 25.4 / 72, image.height * 25.4 / 72
+
+        return self._size_from_ppi(image.width, image.height, self._read_image_ppi(image))
+
+    def _size_from_ppi(self, width_px, height_px, ppi):
+        if ppi:
+            width_mm = width_px * 25.4 / ppi[0]
+            height_mm = height_px * 25.4 / ppi[1]
+            if all(math.isfinite(value) and value > 0 for value in (width_mm, height_mm)):
+                return width_mm, height_mm
+        return None, None
+
     def check_image_size(self, file_content, file_extension, filename, expected_width=None, expected_height=None):
         """Parse expected size from filename/order and compare with actual file dimensions."""
         errors = []
@@ -476,7 +529,7 @@ class UploadController(http.Controller):
                     if not width or not height:
                         viewbox = root.get('viewBox')
                         if viewbox:
-                            _, _, width, height = map(float, viewbox.split())
+                            _min_x, _min_y, width, height = map(float, viewbox.split())
 
                     os.remove(temp_file)
 
@@ -524,47 +577,38 @@ class UploadController(http.Controller):
                     else:
                         errors.append('無法從SVG文件中讀取尺寸信息')
                 else:
-                    _logger.info('處理普通圖片檔案')
-                    img = Image.open(file_stream)
-                    width_px, height_px = img.size
-                    width_mm_actual = width_px * 25.4 / 72
-                    height_mm_actual = height_px * 25.4 / 72
+                    if file_extension.lower() == '.psd':
+                        width_px, height_px, ppi = read_psd_metadata(file_content, 2 * Image.MAX_IMAGE_PIXELS)
+                        width_mm_actual, height_mm_actual = self._size_from_ppi(width_px, height_px, ppi)
+                    else:
+                        with Image.open(file_stream) as img:
+                            width_px, height_px = img.size
+                            width_mm_actual, height_mm_actual = self._original_image_size(img)
 
-                    _logger.info(
-                        '圖片檔案實際尺寸: %sx%s像素, %sx%s毫米',
-                        width_px, height_px, width_mm_actual, height_mm_actual,
-                    )
+                    if width_mm_actual is None or height_mm_actual is None:
+                        original_size = _('未指定（%s × %s px）') % (width_px, height_px)
+                    else:
+                        original_size = '%.2f × %.2f mm' % (width_mm_actual, height_mm_actual)
+
+                    _logger.info('圖片尺寸：%sx%s像素，原稿尺寸 %s', width_px, height_px, original_size)
 
                     image_info = {
                         'width_px': width_px,
                         'height_px': height_px,
                         'width_mm': width_mm_actual,
                         'height_mm': height_mm_actual,
+                        'original_size_text': original_size,
                         'filename_size': {
                             'width_mm': width_mm,
                             'height_mm': height_mm,
                         },
                     }
 
-                    is_valid, reason = check_dimensions(
-                        width_mm_actual, height_mm_actual, width_mm, height_mm)
+                    is_valid, _reason = check_dimensions(width_px, height_px, width_mm, height_mm)
                     if not is_valid:
-                        if reason == 'smaller':
-                            errors.append(
-                                '檔案實際尺寸(%sx%smm)小於要求尺寸(%sx%smm)' % (
-                                    round(width_mm_actual),
-                                    round(height_mm_actual),
-                                    round(width_mm),
-                                    round(height_mm),
-                                ))
-                        else:
-                            errors.append(
-                                '檔案實際尺寸(%sx%smm)超過要求尺寸(%sx%smm)5mm以上' % (
-                                    round(width_mm_actual),
-                                    round(height_mm_actual),
-                                    round(width_mm),
-                                    round(height_mm),
-                                ))
+                        errors.append(_(
+                            '檔案寬高比例不符。原稿 %s，要求 %g × %g mm。'
+                        ) % (original_size, width_mm, height_mm))
             except Exception as e:
                 _logger.error('檔案尺寸檢查錯誤: %s', str(e), exc_info=True)
                 errors.append('檔案尺寸檢查錯誤: %s' % str(e))

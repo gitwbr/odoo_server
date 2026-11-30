@@ -20,6 +20,12 @@ odoo.define('dtsc.ai_file_check', function (require) {
             this.$error = this.$el.parent().find('.o_dtsc_ai_result_error');
             this.$success = this.$el.parent().find('.o_dtsc_ai_result_success');
             this.$info = this.$el.parent().find('.o_dtsc_ai_result_info');
+            this.$originalSize = this.$info.find('.o_dtsc_ai_actual_width_mm');
+            var $originalSizeRow = this.$originalSize.parent();
+            if ($originalSizeRow.length) {
+                this.$originalSize.detach();
+                $originalSizeRow.text(_t('原稿尺寸：')).append(this.$originalSize);
+            }
             this.$customerName = this.$el.parent().find('.o_dtsc_ai_customer_name');
             this._bindInputFilters();
             this._prefillCustomerName();
@@ -123,8 +129,7 @@ odoo.define('dtsc.ai_file_check', function (require) {
             this.$success.addClass('d-none').text('');
             this.$info.addClass('d-none');
             this.$info.find('.o_dtsc_ai_checked_filename').text('');
-            this.$info.find('.o_dtsc_ai_actual_width_mm').text('-');
-            this.$info.find('.o_dtsc_ai_actual_height_mm').text('-');
+            this.$originalSize.text('-');
             this.$info.find('.o_dtsc_ai_actual_pixels').text('-');
             this.$info.find('.o_dtsc_ai_expected_width_mm').text('-');
             this.$info.find('.o_dtsc_ai_expected_height_mm').text('-');
@@ -151,8 +156,11 @@ odoo.define('dtsc.ai_file_check', function (require) {
 
             this.$info.removeClass('d-none');
             this.$info.find('.o_dtsc_ai_checked_filename').text(checkedFilename || '-');
-            this.$info.find('.o_dtsc_ai_actual_width_mm').text(this._roundMaybe(imageInfo.width_mm));
-            this.$info.find('.o_dtsc_ai_actual_height_mm').text(this._roundMaybe(imageInfo.height_mm));
+            var originalSize = imageInfo.original_size_text;
+            if (!originalSize && imageInfo.width_mm != null && imageInfo.height_mm != null) {
+                originalSize = this._roundMaybe(imageInfo.width_mm) + ' × ' + this._roundMaybe(imageInfo.height_mm) + ' mm';
+            }
+            this.$originalSize.text(originalSize || '-');
             this.$info.find('.o_dtsc_ai_actual_pixels').text(pixelText);
             this.$info.find('.o_dtsc_ai_expected_width_mm').text(this._roundMaybe(expected.width_mm));
             this.$info.find('.o_dtsc_ai_expected_height_mm').text(this._roundMaybe(expected.height_mm));
