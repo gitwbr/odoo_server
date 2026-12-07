@@ -1526,42 +1526,8 @@ class Checkout(models.Model):
             # 合併主單：合併時已要求各原單 finished + 已發貨，工單已在原單階段檢查過，
             # 合併後明細來自多張原單，不應再按主單號查 B/C 工單
             if record.hebing_type != '1':
-                make_in_flag = 0
-                make_out_flag = 0
-                only_expensed = True #仅仅只有委内服物
-                for line in record.product_ids:
-                    if line.is_purchse == "make_in":
-                        if line.product_id.can_be_expensed != True:
-                            only_expensed = False  
-                        make_in_flag = 1
-                    elif line.is_purchse == "make_out":
-                        if line.product_id.can_be_expensed != True:
-                            make_out_flag = 1
-                
-                if make_in_flag == 1:
-                    if only_expensed == False:#含有非服务项次才会检查工单
-                        if record.name.startswith('E') or record.name.startswith('F'):
-                            obj = self.env["dtsc.makein"].search([('name' , "=" ,record.name)],limit=1)
-                        else:
-                            obj = self.env["dtsc.makein"].search([('name' , "=" ,record.name.replace("A","B"))],limit=1)
-                        if obj:
-                            if obj.install_state != "stock_in":
-                                raise UserError('内部工單還未完成！')
-                        else:
-                            raise UserError('内部工單還未生成！')
-                
-                if make_out_flag == 1:
-                    if record.name.startswith('E') or record.name.startswith('F'):
-                        obj = self.env["dtsc.makeout"].search([('name' , "=" ,record.name)],limit=1)
-                    else:
-                        obj = self.env["dtsc.makeout"].search([('name' , "=" ,record.name.replace("A","C"))],limit=1)
-                    if obj:
-                        if obj.install_state != "succ":
-                            raise UserError('委外工單還未完成！')
-                    else:
-                        raise UserError('委外工單還未生成！')
-        
-        
+                record._ensure_workorders_finished()
+
             if record.is_delivery == True:
                 raise UserError("大圖訂單%s已經生成出貨單，無法再次生成" %record.name)
             
@@ -1601,43 +1567,66 @@ class Checkout(models.Model):
     def sale_quoting(self):
         self.write({"checkout_order_state":"quoting"})
         
-    def finish_enable(self):
+    def _ensure_workorders_finished(self):
+        """大圖轉完成/出貨前：內部、委外、代工對應工單須已完成。
+
+        代工項次會同時進 B 內部工單與 G 代工單，兩者都要完成後才允許往下。
+        """
+        self.ensure_one()
         make_in_flag = 0
         make_out_flag = 0
-        only_expensed = True #仅仅只有委内服物
-         
+        make_om_flag = 0
+        only_expensed = True  # 仅仅只有委内服物
+
         for line in self.product_ids:
             if line.is_purchse == "make_in":
                 if line.product_id.can_be_expensed != True:
-                    only_expensed = False  
+                    only_expensed = False
                 make_in_flag = 1
             elif line.is_purchse == "make_out":
                 if line.product_id.can_be_expensed != True:
                     make_out_flag = 1
-        
-        if make_in_flag == 1:
-            if only_expensed == False:#含有非服务项次才会检查工单
-                if self.name.startswith('E') or self.name.startswith('F'):
-                    obj = self.env["dtsc.makein"].search([('name' , "=" ,self.name)],limit=1)
-                else:
-                    obj = self.env["dtsc.makein"].search([('name' , "=" ,self.name.replace("A","B"))],limit=1)
-                if obj:
-                    if obj.install_state != "stock_in":
-                        raise UserError('内部工單還未完成！')
-                else:
-                    raise UserError('内部工單還未生成！')
-        
+            elif line.is_purchse == "make_om":
+                if line.product_id.can_be_expensed != True:
+                    make_om_flag = 1
+
+        # B 單：非費用內部項次，或非費用代工項次（代工也會進 B）
+        need_makein = (make_in_flag == 1 and only_expensed == False) or make_om_flag == 1
+        if need_makein:
+            if self.name.startswith('E') or self.name.startswith('F'):
+                obj = self.env["dtsc.makein"].search([('name', '=', self.name)], limit=1)
+            else:
+                obj = self.env["dtsc.makein"].search([('name', '=', self.name.replace("A", "B"))], limit=1)
+            if obj:
+                if obj.install_state != "stock_in":
+                    raise UserError('内部工單還未完成！')
+            else:
+                raise UserError('内部工單還未生成！')
+
         if make_out_flag == 1:
             if self.name.startswith('E') or self.name.startswith('F'):
-                obj = self.env["dtsc.makeout"].search([('name' , "=" ,self.name)],limit=1)
+                obj = self.env["dtsc.makeout"].search([('name', '=', self.name)], limit=1)
             else:
-                obj = self.env["dtsc.makeout"].search([('name' , "=" ,self.name.replace("A","C"))],limit=1)
+                obj = self.env["dtsc.makeout"].search([('name', '=', self.name.replace("A", "C"))], limit=1)
             if obj:
                 if obj.install_state != "succ":
                     raise UserError('委外工單還未完成！')
             else:
                 raise UserError('委外工單還未生成！')
-    
+
+        if make_om_flag == 1:
+            if self.name.startswith('E') or self.name.startswith('F'):
+                obj = self.env["dtsc.makeom"].search([('name', '=', self.name)], limit=1)
+            else:
+                obj = self.env["dtsc.makeom"].search([('name', '=', self.name.replace("A", "G"))], limit=1)
+            if obj:
+                if obj.install_state != "succ":
+                    raise UserError('代工單還未完成！')
+            else:
+                raise UserError('代工單還未生成！')
+
+    def finish_enable(self):
+        self._ensure_workorders_finished()
         self.write({"succ_date":fields.Date.today()})
         self.write({"checkout_order_state":"finished"})
         
@@ -2335,42 +2324,8 @@ class Checkout(models.Model):
         # 合併主單：合併時已要求各原單 finished + 已發貨，工單已在原單階段檢查過，
         # 合併後明細來自多張原單，不應再按主單號查 B/C 工單
         if self.hebing_type != '1':
-            make_in_flag = 0
-            make_out_flag = 0
-            only_expensed = True #仅仅只有委内服物
-            for record in self.product_ids:
-                if record.is_purchse == "make_in":
-                    if record.product_id.can_be_expensed != True:
-                        only_expensed = False 
-                    make_in_flag = 1
-                elif record.is_purchse == "make_out":
-                    if record.product_id.can_be_expensed != True:
-                        make_out_flag = 1
-            
-            if make_in_flag == 1:
-                if only_expensed == False:#含有非服务项次才会检查工单
-                    if self.name.startswith('E') or self.name.startswith('F'):
-                        obj = self.env["dtsc.makein"].search([('name' , "=" ,self.name)],limit=1)
-                    else:
-                        obj = self.env["dtsc.makein"].search([('name' , "=" ,self.name.replace("A","B"))],limit=1)
-                        
-                    if obj:
-                        if obj.install_state != "stock_in":
-                            raise UserError('内部工單還未完成！')
-                    else:
-                        raise UserError('内部工單還未生成！')
-            
-            if make_out_flag == 1:
-                if self.name.startswith('E') or self.name.startswith('F'):
-                    obj = self.env["dtsc.makeout"].search([('name' , "=" ,self.name)],limit=1)
-                else:
-                    obj = self.env["dtsc.makeout"].search([('name' , "=" ,self.name.replace("A","C"))],limit=1)
-                if obj:
-                    if obj.install_state != "succ":
-                        raise UserError('委外工單還未完成！')
-                else:
-                    raise UserError('委外工單還未生成！')
-        
+            self._ensure_workorders_finished()
+
         if not self.estimated_date:
             raise UserError('請先選擇預計發貨日期！')
         else:

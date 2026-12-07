@@ -602,44 +602,75 @@ class MakeIn(models.Model):
        self.kld_btn()
        self.write({"install_state":"making"}) 
     
+    def _makeom_lines(self):
+        """B 單中來自大圖代工（make_om）的項次。"""
+        self.ensure_one()
+        return self.order_ids.filtered(
+            lambda r: r.checkout_line_id and r.checkout_line_id.is_purchse == 'make_om'
+        )
+
+    def _production_lines(self):
+        """B 單中非代工、需廠內產出的項次。"""
+        self.ensure_one()
+        return self.order_ids - self._makeom_lines()
+
+    def _auto_complete_related_makeom(self):
+        """B 單完成後，同步將對應 G 代工單標為完成。"""
+        MakeOm = self.env['dtsc.makeom']
+        for order in self:
+            if not order._makeom_lines():
+                continue
+            domain = [('install_state', 'not in', ['cancel', 'succ'])]
+            if order.checkout_id:
+                makeoms = MakeOm.search([('checkout_id', '=', order.checkout_id.id)] + domain)
+            else:
+                om_name = ('G' + order.name[1:]) if order.name and order.name[0] == 'B' else order.name
+                makeoms = MakeOm.search([('name', '=', om_name)] + domain)
+            if makeoms:
+                makeoms.write({'install_state': 'succ'})
+
     def stock_in(self):
         self._ensure_cost_unit_snapshots()
         install_name = self.name.replace("B","W")
-        
-        if not self.all_factory_confirmed:
-            raise UserError("請先確認廠區是否都已確認！")
-        
-        for record in self.order_ids:
-            if not record.outman:
-                raise UserError("請設置每一條輸出員工！")
-        
-        is_open_makein_qrcode = self.env['ir.config_parameter'].sudo().get_param('dtsc.is_open_makein_qrcode')
-        if is_open_makein_qrcode == False:
-            if not self.houzhiman:
-                raise UserError("請錄入後置員工！")
-            
-            if not self.pinguanman:
-                raise UserError("請錄入品管員工！")
-        
+
+        # 純代工 B 單：廠內產出檢查全放寬，只保留扣料；混單仍檢查非代工項次
+        production_lines = self._production_lines()
+        if production_lines:
+            if not self.all_factory_confirmed:
+                raise UserError("請先確認廠區是否都已確認！")
+
+            for record in production_lines:
+                if not record.outman:
+                    raise UserError("請設置每一條輸出員工！")
+
+            is_open_makein_qrcode = self.env['ir.config_parameter'].sudo().get_param('dtsc.is_open_makein_qrcode')
+            if is_open_makein_qrcode == False:
+                if not self.houzhiman:
+                    raise UserError("請錄入後置員工！")
+
+                if not self.pinguanman:
+                    raise UserError("請錄入品管員工！")
+
+        # 扣料檢查（代工也要：材料提供給對方製作）
         for record in self.order_ids:
             if record.product_id.make_ori_product_id.tracking == "serial":
                 if record.is_stock_off == False:
                     raise UserError("請先去捲料扣料表完成扣料動作！")
-        
+
         if self.no_mprlist == False:
             obj = self.env['dtsc.mpr'].search([('name', '=',install_name)],limit=1)
             if obj:
                 if obj.state == "succ":
-                    self.write({"install_state":"stock_in"})  
+                    self.write({"install_state":"stock_in"})
+                    self._auto_complete_related_makeom()
                 else:
                     raise UserError("請先去扣料單完成扣料動作！")
             else:
                 raise UserError("扣料單不存在請重新生成！")
         else:
-            self.write({"install_state":"stock_in"})  
-                
-            
-       
+            self.write({"install_state":"stock_in"})
+            self._auto_complete_related_makeom()
+
     def back_to(self):
         if self.install_state == 'making':
             self.write({"install_state":"imaged"})  
