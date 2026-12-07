@@ -6,11 +6,11 @@ class ResConfigSettings(models.TransientModel):
     _inherit = 'res.config.settings'
 
     enable_layout_tiff_check = fields.Boolean(
-        string='轉工單強制檢查捲料 TIFF',
+        string='未傳圖不進印刷池',
         config_parameter='dtsc_print_nesting.enable_layout_tiff_check',
         default=True,
-        help='開啟後：訂單確認時，製作方式為內部工單/代工且原料為捲料的項次，'
-             '必須已上傳 TIFF 並填寫出血後寬高，否則無法轉工單。',
+        help='開啟後：內部工單/代工捲料項次須已上傳印刷圖才會進入印刷池；'
+             '未上傳不擋轉工單，補傳後會自動進池。關閉則未傳圖也進池。',
     )
     print_pool_allow_rotate = fields.Boolean(
         string='印刷池允許90°旋轉排版',

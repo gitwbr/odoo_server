@@ -253,6 +253,10 @@
 			.line-orange-td-btn:hover {
 				background-color: #f57c00;
 			}
+			.line-orange-td-btn:disabled {
+				opacity: 0.55;
+				cursor: not-allowed;
+			}
 
 			table {
 				width: 100%;
@@ -320,6 +324,80 @@
 				flex-direction: column;
 				margin-bottom: 24px;
 			}
+
+			.leave-time-row {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				margin-bottom: 8px;
+			}
+
+			.leave-time-row input[type="date"],
+			.leave-time-row select {
+				font-size: 22px;
+				padding: 12px 8px;
+				border: 1px solid #ccc;
+				border-radius: 10px;
+				background: #fff;
+				min-width: 0;
+			}
+
+			.leave-time-row input[type="date"] {
+				flex: 1.6;
+				width: auto;
+			}
+
+			.leave-time-row select {
+				flex: 0.8;
+				text-align: center;
+			}
+
+			.leave-time-colon {
+				font-size: 28px;
+				font-weight: bold;
+				line-height: 1;
+			}
+
+			.date-range-shortcuts {
+				display: flex;
+				flex-wrap: wrap;
+				justify-content: center;
+				gap: 14px 12px;
+				margin: 14px 0 16px;
+			}
+
+			.date-range-shortcuts button {
+				background: #fff;
+				color: #00a800;
+				border: 1px solid #00C300;
+				border-radius: 999px;
+				padding: 10px 14px;
+				font-size: 18px;
+				cursor: pointer;
+			}
+
+			.date-range-shortcuts button.active {
+				background: #00C300;
+				color: #fff;
+			}
+
+			.leave-balance-wrap {
+				overflow-x: auto;
+				margin-top: 8px;
+				-webkit-overflow-scrolling: touch;
+			}
+
+			.leave-balance-table {
+				min-width: 680px;
+				margin-top: 0;
+			}
+
+			.leave-balance-table th,
+			.leave-balance-table td {
+				font-size: 16px;
+				padding: 12px 8px;
+				white-space: nowrap;
+			}
 		</style>
 		<div class="container mt-5" style="padding: 20px;">
 			<h2 class="text-center mb-4">請假系統</h2>
@@ -335,6 +413,14 @@
 					<input type="date" id="end_date" class="form-control"/>
 				</div>
 			</div>
+			<div class="date-range-shortcuts">
+				<button type="button" data-range="7d">最近7天</button>
+				<button type="button" data-range="1m">最近1月</button>
+				<button type="button" data-range="3m">最近三月</button>
+				<button type="button" data-range="6m">最近半年</button>
+				<button type="button" data-range="thisYear">今年</button>
+				<button type="button" data-range="lastYear">去年</button>
+			</div>
 			<div class="text-center mb-3" style="margin-top:20px">
 				<div class="status-group">
 					<label><input type="checkbox" class="status-checkbox" value="all"/> 所有</label>
@@ -345,12 +431,13 @@
 				</div>
 			</div>
 			<!-- 查詢按鈕 -->
-			<div class="center-btn-wrapper">
-				<button id="query_btn" class="line-green-btn" style="margin-right:20px">查詢</button>
-				<button id="do_btn" class="line-green-btn" style="margin-left:20px">申請</button>
+			<div class="center-btn-wrapper" style="flex-wrap:wrap; gap:16px;">
+				<button id="balance_btn" type="button" class="line-green-btn">假期查詢</button>
+				<button id="query_btn" type="button" class="line-green-btn">查詢紀錄</button>
+				<button id="do_btn" type="button" class="line-green-btn">申請</button>
 			</div>
 			
-			<div id="leave_balances_display" style="font-size: 20px; text-align: center; margin-top: 20px;"></div>
+			<div id="leave_balances_display" style="display:none; font-size: 20px; text-align: center; margin-top: 8px;"></div>
 			
 			
 			<!-- 查詢結果 -->
@@ -417,11 +504,27 @@
 				
 				<div class="form-group" style="display:flex; flex-direction:column; margin-bottom:24px;">
 					<label style="font-size:32px;">起始時間：</label>
-					<input type="datetime-local" id="leave_start" style="width:100%; padding:10px; font-size:32px; margin-bottom:16px;"/>
+					<div class="leave-time-row">
+						<input type="date" id="leave_start_date" aria-label="起始日期"/>
+						<select id="leave_start_hour" aria-label="起始小時"></select>
+						<span class="leave-time-colon">:</span>
+						<select id="leave_start_minute" aria-label="起始分鐘">
+							<option value="00">00</option>
+							<option value="30">30</option>
+						</select>
+					</div>
 				</div>
 				<div class="form-group" style="display:flex; flex-direction:column; margin-bottom:24px;">
 					<label style="font-size:32px;">結束時間：</label>
-					<input type="datetime-local" id="leave_end" style="width:100%; padding:10px; font-size:32px; margin-bottom:16px;"/>
+					<div class="leave-time-row">
+						<input type="date" id="leave_end_date" aria-label="結束日期"/>
+						<select id="leave_end_hour" aria-label="結束小時"></select>
+						<span class="leave-time-colon">:</span>
+						<select id="leave_end_minute" aria-label="結束分鐘">
+							<option value="00">00</option>
+							<option value="30">30</option>
+						</select>
+					</div>
 				</div>
 				<div class="form-group" style="display:flex; flex-direction:column; margin-bottom:24px;">
 					<label style="font-size:32px;">備註：</label>
@@ -441,6 +544,27 @@
 		</div>
 		<script type="text/javascript">
 			<![CDATA[
+			function fillLeaveHourSelect(selectId, defaultHour) {
+				const selectEl = document.getElementById(selectId);
+				if (!selectEl || selectEl.options.length) return;
+				for (let hour = 0; hour < 24; hour++) {
+					const value = String(hour).padStart(2, "0");
+					const option = document.createElement("option");
+					option.value = value;
+					option.textContent = value;
+					if (hour === defaultHour) option.selected = true;
+					selectEl.appendChild(option);
+				}
+			}
+
+			function readLeaveDateTime(dateId, hourId, minuteId) {
+				const date = document.getElementById(dateId).value;
+				const hour = document.getElementById(hourId).value;
+				const minute = document.getElementById(minuteId).value;
+				if (!date || !hour || (minute !== "00" && minute !== "30")) return "";
+				return date + "T" + hour + ":" + minute;
+			}
+
 			function convertUTCToLocal(utcString) {
 				if (!utcString) return '';
 				const utcDate = new Date(utcString + 'Z'); // 確保它是 UTC
@@ -480,11 +604,28 @@
 				});
 			}
 
+			const cancelLeaveLocked = {};
+
+			function setCancelLeaveButtonBusy(leaveId, busy) {
+				document.querySelectorAll('button[data-leave-id="' + leaveId + '"]').forEach(function (btn) {
+					btn.disabled = busy;
+					btn.textContent = busy ? "處理中" : "銷假";
+				});
+			}
+
 			function submitCancelLeave(lineId, leaveId) {
+				if (cancelLeaveLocked[leaveId]) {
+					return;
+				}
 				if (!confirm("確定要申請銷假嗎？需主管同意後才會返還假期額度。")) {
 					return;
 				}
-				const reason = prompt("請輸入銷假原因（可留空）：") || "";
+				const reason = prompt("請輸入銷假原因（可留空）：");
+				if (reason === null) {
+					return;
+				}
+				cancelLeaveLocked[leaveId] = true;
+				setCancelLeaveButtonBusy(leaveId, true);
 				fetch('/cancel_leave', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -504,10 +645,15 @@
 							.filter(cb => cb.checked)
 							.map(cb => cb.value);
 						searchLeaveData(sDate, eDate, lineId, checkedStatuses);
+						return;
 					}
+					cancelLeaveLocked[leaveId] = false;
+					setCancelLeaveButtonBusy(leaveId, false);
 				})
 				.catch(err => {
 					console.error(err);
+					cancelLeaveLocked[leaveId] = false;
+					setCancelLeaveButtonBusy(leaveId, false);
 					alert("❌ 銷假申請失敗，請稍後再試");
 				});
 			}
@@ -540,7 +686,7 @@
 
 						data.data.forEach((rec, index) => {
 							const actionHtml = rec.can_cancel
-								? `<button class="line-orange-td-btn" onclick="submitCancelLeave('${lineId}', ${rec.leave_id})">銷假</button>`
+								? `<button type="button" class="line-orange-td-btn" data-leave-id="${rec.leave_id}" onclick="submitCancelLeave('${lineId}', ${rec.leave_id})">銷假</button>`
 								: '';
 							html += `
 								<tr>
@@ -569,7 +715,69 @@
 				});
 			}
 			
+			function formatLocalDate(date) {
+				const y = date.getFullYear();
+				const m = String(date.getMonth() + 1).padStart(2, "0");
+				const d = String(date.getDate()).padStart(2, "0");
+				return y + "-" + m + "-" + d;
+			}
+
+			function shiftMonths(date, months) {
+				const day = date.getDate();
+				const shifted = new Date(date.getFullYear(), date.getMonth() + months, 1);
+				const lastDay = new Date(shifted.getFullYear(), shifted.getMonth() + 1, 0).getDate();
+				shifted.setDate(Math.min(day, lastDay));
+				return shifted;
+			}
+
+			function applyQueryDateRange(range) {
+				const today = new Date();
+				let start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+				let end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+				if (range === "7d") {
+					start.setDate(end.getDate() - 6);
+				} else if (range === "1m") {
+					start = shiftMonths(end, -1);
+				} else if (range === "3m") {
+					start = shiftMonths(end, -3);
+				} else if (range === "6m") {
+					start = shiftMonths(end, -6);
+				} else if (range === "thisYear") {
+					start = new Date(end.getFullYear(), 0, 1);
+				} else if (range === "lastYear") {
+					start = new Date(end.getFullYear() - 1, 0, 1);
+					end = new Date(end.getFullYear() - 1, 11, 31);
+				}
+				document.getElementById("start_date").value = formatLocalDate(start);
+				document.getElementById("end_date").value = formatLocalDate(end);
+				document.querySelectorAll(".date-range-shortcuts button").forEach(function (btn) {
+					btn.classList.toggle("active", btn.getAttribute("data-range") === range);
+				});
+			}
+
+			function bindQueryDateShortcuts() {
+				document.querySelectorAll(".date-range-shortcuts button").forEach(function (btn) {
+					btn.addEventListener("click", function () {
+						applyQueryDateRange(btn.getAttribute("data-range"));
+					});
+				});
+				["start_date", "end_date"].forEach(function (id) {
+					const input = document.getElementById(id);
+					if (!input) return;
+					input.addEventListener("change", function () {
+						document.querySelectorAll(".date-range-shortcuts button").forEach(function (btn) {
+							btn.classList.remove("active");
+						});
+					});
+				});
+				applyQueryDateRange("7d");
+			}
+
 			document.addEventListener("DOMContentLoaded", function () {
+				fillLeaveHourSelect("leave_start_hour", 9);
+				fillLeaveHourSelect("leave_end_hour", 18);
+				bindQueryDateShortcuts();
+
 				const queryString = window.location.search;
 				const decodedQueryString = decodeURIComponent(queryString);
 				const regex = /liffid=([a-zA-Z0-9\-]+)/;
@@ -578,53 +786,99 @@
 				if (!liffId) return;
 
 				liff.init({ liffId: liffId }).then(() => {
-					const endDate = new Date();
-					const startDate = new Date();
-					startDate.setDate(endDate.getDate() - 6);
+					let leaveBalanceHtml = "";
 
-					const toInputString = (date) => date.toISOString().split("T")[0];
-					
-					// 查詢假期餘額
-					liff.getProfile().then(function (profile) {
-						const lineId = profile.userId;
+					function formatRemain(row) {
+						const pending = Number(row.pending || 0);
+						if (pending > 0) {
+							return (row.remain || '0') + '(-' + row.pending + ')';
+						}
+						return row.remain || '0';
+					}
 
-						// 查詢假期餘額
+					function renderLeaveBalanceTable(rows) {
+						const body = (rows || []).map(function (row) {
+							return `<tr>
+								<td>${row.name || ''}</td>
+								<td>${row.granted || '0'}</td>
+								<td>${row.used || '0'}</td>
+								<td>${formatRemain(row)}</td>
+								<td>${row.period || '未設定'}</td>
+							</tr>`;
+						}).join('');
+						return `<div class="leave-balance-wrap"><table class="leave-balance-table">
+							<thead>
+								<tr>
+									<th>假期名稱</th>
+									<th>本期可休時數</th>
+									<th>已用時數</th>
+									<th>剩餘時數</th>
+									<th>有效區間</th>
+								</tr>
+							</thead>
+							<tbody>${body || '<tr><td colspan="5">查無假期資料</td></tr>'}</tbody>
+						</table></div>`;
+					}
+
+					function applyLeaveBalanceData(data, show) {
+						const box = document.getElementById("leave_balances_display");
+						if (!data || !data.data) {
+							if (show) {
+								box.style.display = "block";
+								box.innerText = "查無假期資料";
+							}
+							return;
+						}
+						const gender = data.data.gender || '';
+						const sljOption = document.querySelector('#leave_type option[value="slj"]');
+						if (sljOption) {
+							sljOption.hidden = gender !== 'female';
+							sljOption.disabled = gender !== 'female';
+						}
+						let html = renderLeaveBalanceTable(data.data.rows || []);
+						const history = data.data.tx_history || [];
+						if (history.length) {
+							html += `<h5 style="margin-top:18px;">特休歷史</h5>` + renderLeaveBalanceTable(history);
+						}
+						leaveBalanceHtml = html;
+						if (show) {
+							box.style.display = "block";
+							box.innerHTML = leaveBalanceHtml;
+						}
+					}
+
+					function loadLeaveBalances(lineId, show) {
+						if (show) {
+							const box = document.getElementById("leave_balances_display");
+							box.style.display = "block";
+							box.innerHTML = leaveBalanceHtml || "假期查詢中...";
+						}
 						fetch('/get_leave_balances', {
 							method: 'POST',
 							headers: { 'Content-Type': 'application/json' },
 							body: JSON.stringify({ line_id: lineId })
 						})
 						.then(response => response.json())
-						.then(data => {
-							if (data.data) {
-								const labelMap = {
-									tx: "特休",
-									bj: "病假",
-									sj: "事假",
-									slj: "生理假",
-									jtzgj: "家庭照顧假",
-									hj: "婚假",
-									saj: "喪假"
-								};
-								const gender = data.data.gender || '';
-								const sljOption = document.querySelector('#leave_type option[value="slj"]');
-								if (sljOption) {
-									sljOption.hidden = gender !== 'female';
-									sljOption.disabled = gender !== 'female';
-								}
-								const displayText = Object.entries(data.data)
-									.filter(([k, v]) => labelMap[k]) 
-									.map(([k, v]) => `${labelMap[k] || k}：${v} 小时`)
-									.join('｜');
-
-								document.getElementById("leave_balances_display").innerText = `🌿 可用假期｜${displayText}`;
+						.then(data => applyLeaveBalanceData(data, show))
+						.catch(() => {
+							if (show) {
+								const box = document.getElementById("leave_balances_display");
+								box.style.display = "block";
+								box.innerText = "假期查詢失敗，請稍後再試";
 							}
+						});
+					}
+
+					liff.getProfile().then(function (profile) {
+						loadLeaveBalances(profile.userId, false);
+					});
+
+					document.getElementById("balance_btn").addEventListener("click", function () {
+						liff.getProfile().then(function (profile) {
+							loadLeaveBalances(profile.userId, true);
 						});
 					});
 					
-					document.getElementById("start_date").value = toInputString(startDate);
-					document.getElementById("end_date").value = toInputString(endDate);
-			
 					document.getElementById("do_btn").addEventListener("click", function () {
 						document.getElementById("leaveModal").style.display = "flex";
 					});
@@ -652,14 +906,18 @@
 					
 					document.getElementById("submitLeaveBtn").addEventListener("click", function () {
 						const leaveType = document.getElementById("leave_type").value;
-						const leaveStart = document.getElementById("leave_start").value;
-						const leaveEnd = document.getElementById("leave_end").value;
+						const leaveStart = readLeaveDateTime("leave_start_date", "leave_start_hour", "leave_start_minute");
+						const leaveEnd = readLeaveDateTime("leave_end_date", "leave_end_hour", "leave_end_minute");
 						const note = document.getElementById("leave_note").value;
 						const fileInput = document.getElementById("leave_file");
 						const file = fileInput.files[0];
 
 						if (!leaveStart || !leaveEnd) {
 							alert("請選擇完整的起始與結束時間！");
+							return;
+						}
+						if (leaveEnd <= leaveStart) {
+							alert("結束時間必須晚於起始時間！");
 							return;
 						}
 
@@ -809,6 +1067,29 @@
 				justify-content: center;
 				margin-bottom: 36px;
 			}
+
+			.date-range-shortcuts {
+				display: flex;
+				flex-wrap: wrap;
+				justify-content: center;
+				gap: 14px 12px;
+				margin: 14px 0 16px;
+			}
+
+			.date-range-shortcuts button {
+				background: #fff;
+				color: #00a800;
+				border: 1px solid #00C300;
+				border-radius: 999px;
+				padding: 10px 14px;
+				font-size: 18px;
+				cursor: pointer;
+			}
+
+			.date-range-shortcuts button.active {
+				background: #00C300;
+				color: #fff;
+			}
 		</style>
 
 		<div class="container mt-5" style="padding: 20px;">
@@ -824,6 +1105,14 @@
 					<label for="end_date" class="form-label">結束日期</label>
 					<input type="date" id="end_date" class="form-control"/>
 				</div>
+			</div>
+			<div class="date-range-shortcuts">
+				<button type="button" data-range="7d">最近7天</button>
+				<button type="button" data-range="1m">最近1月</button>
+				<button type="button" data-range="3m">最近三月</button>
+				<button type="button" data-range="6m">最近半年</button>
+				<button type="button" data-range="thisYear">今年</button>
+				<button type="button" data-range="lastYear">去年</button>
 			</div>
 			<div class="text-center mb-3" style="margin-top:20px">
 				<div class="status-group">
@@ -972,7 +1261,66 @@
 				});
 			}
 
+			function formatLocalDate(date) {
+				const y = date.getFullYear();
+				const m = String(date.getMonth() + 1).padStart(2, "0");
+				const d = String(date.getDate()).padStart(2, "0");
+				return y + "-" + m + "-" + d;
+			}
+
+			function shiftMonths(date, months) {
+				const day = date.getDate();
+				const shifted = new Date(date.getFullYear(), date.getMonth() + months, 1);
+				const lastDay = new Date(shifted.getFullYear(), shifted.getMonth() + 1, 0).getDate();
+				shifted.setDate(Math.min(day, lastDay));
+				return shifted;
+			}
+
+			function applyQueryDateRange(range) {
+				const today = new Date();
+				let start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+				let end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+				if (range === "7d") {
+					start.setDate(end.getDate() - 6);
+				} else if (range === "1m") {
+					start = shiftMonths(end, -1);
+				} else if (range === "3m") {
+					start = shiftMonths(end, -3);
+				} else if (range === "6m") {
+					start = shiftMonths(end, -6);
+				} else if (range === "thisYear") {
+					start = new Date(end.getFullYear(), 0, 1);
+				} else if (range === "lastYear") {
+					start = new Date(end.getFullYear() - 1, 0, 1);
+					end = new Date(end.getFullYear() - 1, 11, 31);
+				}
+				document.getElementById("start_date").value = formatLocalDate(start);
+				document.getElementById("end_date").value = formatLocalDate(end);
+				document.querySelectorAll(".date-range-shortcuts button").forEach(function (btn) {
+					btn.classList.toggle("active", btn.getAttribute("data-range") === range);
+				});
+			}
+
+			function bindQueryDateShortcuts() {
+				document.querySelectorAll(".date-range-shortcuts button").forEach(function (btn) {
+					btn.addEventListener("click", function () {
+						applyQueryDateRange(btn.getAttribute("data-range"));
+					});
+				});
+				["start_date", "end_date"].forEach(function (id) {
+					const input = document.getElementById(id);
+					if (!input) return;
+					input.addEventListener("change", function () {
+						document.querySelectorAll(".date-range-shortcuts button").forEach(function (btn) {
+							btn.classList.remove("active");
+						});
+					});
+				});
+				applyQueryDateRange("7d");
+			}
+
 			document.addEventListener("DOMContentLoaded", function () {
+				bindQueryDateShortcuts();
 				const queryString = window.location.search;
 				const decodedQueryString = decodeURIComponent(queryString);
 				const regex = /liffid=([a-zA-Z0-9\-]+)/;
@@ -981,12 +1329,6 @@
 				if (!liffId) return;
 
 				liff.init({ liffId: liffId }).then(() => {
-					const endDate = new Date();
-					const startDate = new Date();
-					startDate.setDate(endDate.getDate() - 6);
-
-					const toInputString = (date) => date.toISOString().split("T")[0];
-					
 					const hourSelect = document.getElementById("fixHour");
 					const minuteSelect = document.getElementById("fixMinute");
 					for (let h = 0; h < 24; h++) {
@@ -998,9 +1340,6 @@
 						minuteSelect.innerHTML += `<option value="${val}">${val} 分</option>`;
 					}
 					
-					document.getElementById("start_date").value = toInputString(startDate);
-					document.getElementById("end_date").value = toInputString(endDate);
-			
 					document.getElementById("query_btn").addEventListener("click", () => {
 						const sDate = document.getElementById("start_date").value;
 						const eDate = document.getElementById("end_date").value;

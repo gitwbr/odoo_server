@@ -114,21 +114,74 @@ class LineBotController(http.Controller):
         if not employee:
             return json.dumps({"success": False, "error": "查無此員工"}) 
 
-        data = {
-            'tx': employee.tx_days ,
-            'bj': employee.bj_days,
-            'sj': employee.sj_days,
-            # 'slj': employee.slj_days,
-            'jtzgj': employee.jtzgj_days,
-            'hj': employee.hj_days,
-            'saj': employee.saj_days,
-            'gender': employee.gender or '',
-        }
-        # 生理假僅女性顯示 / 可用
+        def fmt_hours(value):
+            number = float(value or 0.0)
+            return f"{number:.2f}".rstrip("0").rstrip(".")
+
+        def fmt_period(start_date, end_date):
+            if start_date and end_date:
+                return f"{start_date.strftime('%Y/%m/%d')} ~ {end_date.strftime('%Y/%m/%d')}"
+            return "未設定"
+
+        def hours_in_states(leave_type, start_date, end_date, states):
+            leaves = request.env['dtsc.leave'].sudo().search([
+                ('employee_id', '=', employee.id),
+                ('leave_type', '=', leave_type),
+                ('state', 'in', list(states)),
+            ])
+            total = 0.0
+            for leave in leaves:
+                if start_date and end_date and leave.start_time:
+                    local_day = pytz.utc.localize(leave.start_time).astimezone(tz).date()
+                    if local_day < start_date or local_day > end_date:
+                        continue
+                total += float(leave.leave_hours or 0.0)
+            return total
+
+        tz = pytz.timezone("Asia/Taipei")
+        leave_specs = [
+            ('tx', '特休', 'tx_days', 'tx_start_date', 'tx_end_date'),
+            ('bj', '病假', 'bj_days', 'bj_start_date', 'bj_end_date'),
+            ('sj', '事假', 'sj_days', 'sj_start_date', 'sj_end_date'),
+            ('jtzgj', '家庭照顧假', 'jtzgj_days', 'jtzgj_start_date', 'jtzgj_end_date'),
+            ('hj', '婚假', 'hj_days', 'hj_start_date', 'hj_end_date'),
+            ('saj', '喪假', 'saj_days', 'saj_start_date', 'saj_end_date'),
+        ]
         if employee.gender == 'female':
-            data['slj'] = employee.slj_days
-        # return {'data': data}
-        return json.dumps({"success": True, "data": data})
+            leave_specs.insert(3, ('slj', '生理假', 'slj_days', 'slj_start_date', 'slj_end_date'))
+
+        rows = []
+        flat = {'gender': employee.gender or ''}
+        for code, label, remain_field, start_field, end_field in leave_specs:
+            remain = float(getattr(employee, remain_field) or 0.0)
+            start_date = getattr(employee, start_field)
+            end_date = getattr(employee, end_field)
+            used = hours_in_states(code, start_date, end_date, ('approved', 'cancel_to_approved'))
+            pending = hours_in_states(code, start_date, end_date, ('to_approved',))
+            rows.append({
+                'code': code,
+                'name': label,
+                'granted': fmt_hours(remain + used),
+                'used': fmt_hours(used),
+                'remain': fmt_hours(remain),
+                'pending': fmt_hours(pending),
+                'period': fmt_period(start_date, end_date),
+            })
+            flat[code] = remain
+
+        flat['rows'] = rows
+        history = request.env['dtsc.leaveperiod'].sudo().search([
+            ('worker_id', '=', employee.id),
+            ('leave_type', '=', 'tx'),
+        ], order='period_start asc, id asc')
+        flat['tx_history'] = [{
+            'name': '特休',
+            'granted': fmt_hours(item.granted_hours),
+            'used': fmt_hours(item.used_hours),
+            'remain': fmt_hours(item.remain_hours),
+            'period': fmt_period(item.period_start, item.period_end),
+        } for item in history]
+        return json.dumps({"success": True, "data": flat})
     
     def _compute_leave_hours(self,start_dt, end_dt,employee):
         tz = pytz.timezone("Asia/Taipei")
@@ -268,6 +321,8 @@ class LineBotController(http.Controller):
         tz = pytz.timezone("Asia/Taipei")
         stime_raw = datetime.fromisoformat(start_time)  # 字串轉 datetime
         etime_raw = datetime.fromisoformat(end_time)
+        if stime_raw.minute not in (0, 30) or etime_raw.minute not in (0, 30) or stime_raw.second or etime_raw.second:
+            return json.dumps({'success': False, 'message': "請假時間的分鐘只能選 00 或 30。"})
         stime = tz.localize(stime_raw)  # 明確標記是台灣時間
         etime = tz.localize(etime_raw)  # 明確標記是台灣時間
         fix_stime = stime.astimezone(pytz.utc).replace(tzinfo=None)  

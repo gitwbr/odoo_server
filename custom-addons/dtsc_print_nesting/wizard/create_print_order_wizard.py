@@ -37,7 +37,8 @@ class CreatePrintOrderWizard(models.TransientModel):
         keep = self.env['dtsc.makeinline']
         for line in lines:
             placed = line.print_placed_qty or 0
-            if placed < (line.quantity or 0):
+            target = line._print_piece_target_qty()
+            if placed < target:
                 if self.material_product_id and line.print_material_id != self.material_product_id:
                     continue
                 keep |= line
@@ -65,7 +66,7 @@ class CreatePrintOrderWizard(models.TransientModel):
             if ml.print_material_id and ml.print_material_id != material:
                 continue
             already = (ml.print_placed_qty or 0)
-            remain = max((ml.quantity or 0) - already, 0)
+            remain = max(ml._print_piece_target_qty() - already, 0)
             if remain <= 0:
                 continue
             w, h = ml._parse_size_cm()

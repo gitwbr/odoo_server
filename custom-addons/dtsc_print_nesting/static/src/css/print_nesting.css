@@ -199,6 +199,34 @@
 .o_print_piece.dragging {
     opacity: 0.45;
 }
+.o_print_piece.repositioning {
+    opacity: 0.92;
+    z-index: 40;
+    box-shadow: 0 0 0 2px #29b6f6, 0 4px 12px rgba(0, 0, 0, 0.35);
+    outline: 2px solid #0288d1;
+    outline-offset: -1px;
+}
+.o_print_snap_guide {
+    position: absolute;
+    pointer-events: none;
+    z-index: 35;
+}
+.o_print_snap_guide.x {
+    left: 0;
+    right: 0;
+    height: 0;
+    border-top: 1px dashed #29b6f6;
+}
+.o_print_snap_guide.y {
+    top: 0;
+    bottom: 0;
+    width: 0;
+    border-left: 1px dashed #29b6f6;
+}
+.o_print_pool_dock_item.hover {
+    outline: 2px solid #0288d1;
+    background: rgba(2, 136, 209, 0.12);
+}
 .o_print_piece_tools {
     position: absolute;
     /* 預設貼左往右長，避免超出捲料左緣被裁切；具體方位由 pieceToolsStyle 決定 */
@@ -423,4 +451,98 @@
 }
 .o_layout_ai_upload {
     max-width: 16rem;
+}
+
+/* 自動排版：多圖縮略圖預覽（可單張刪除） */
+.o_layout_tiff_upload {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 12rem;
+    max-width: 420px;
+}
+.o_layout_tiff_gallery {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+}
+.o_layout_tiff_thumb {
+    position: relative;
+    width: 72px;
+    height: 72px;
+    border-radius: 8px;
+    border: 1px solid #d0d5dd;
+    background: #f8f9fa;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+    overflow: hidden;
+    flex: 0 0 auto;
+}
+.o_layout_tiff_thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.o_layout_tiff_thumb_empty {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #667085;
+    font-size: 16px;
+    font-weight: 600;
+    background: #eef2f6;
+}
+.o_layout_tiff_thumb_idx {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: rgba(16, 24, 40, 0.72);
+    color: #fff;
+    font-size: 10px;
+    line-height: 16px;
+    text-align: center;
+}
+.o_layout_tiff_thumb_del {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid #f04438;
+    background: #fff;
+    color: #f04438;
+    font-size: 14px;
+    line-height: 14px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.o_layout_tiff_thumb_del:hover {
+    background: #f04438;
+    color: #fff;
+}
+.o_layout_tiff_upload_actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+.o_layout_tiff_upload_progress {
+    min-width: 9rem;
+}
+.o_checkout_layout_page .o_checkout_layout_tree td[data-name="layout_tiff_filename"],
+.o_checkout_layout_lines .o_list_table td[data-name="layout_tiff_filename"] {
+    min-width: 280px !important;
+    vertical-align: top !important;
 }

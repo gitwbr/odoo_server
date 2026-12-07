@@ -297,12 +297,30 @@ class PrintRoll(models.Model):
         # force recompute by touching depends
         self.invalidate_recordset(['preview_svg'])
 
+    def _content_y_range(self):
+        """本印刷單圖塊捲長區間（相對本單內容，不含舊料空白）。
+
+        舊料接單時 piece.y_mm 是捲上絕對座標（含 y_offset），預覽／效果圖應從
+        本單第一塊起算，避免前面空出整段舊單占用區。
+        """
+        self.ensure_one()
+        pieces = self.piece_ids
+        if not pieces:
+            return 0.0, max(float(self.used_length_mm or 0.0), 0.0)
+        y0 = min(float(p.y_mm or 0.0) for p in pieces)
+        y1 = max(float(p.y_mm or 0.0) + float(p.height_mm or 0.0) for p in pieces)
+        return y0, y1
+
+    def _content_length_mm(self):
+        """本單實際用料長（圖塊跨度），不含舊料前段空白。"""
+        y0, y1 = self._content_y_range()
+        return max(y1 - y0, 0.0)
+
     def _build_svg(self):
         self.ensure_one()
         width = self.roll_width_mm or 1.0
-        length = max(self.used_length_mm or 0.0, 1.0)
-        # Add padding so last row is visible
-        length = max(length, max([1.0] + [p.y_mm + p.height_mm for p in self.piece_ids]))
+        y0, y1 = self._content_y_range()
+        length = max(y1 - y0, 1.0)
         # Scale to fit ~720px wide
         display_w = 720.0
         scale = display_w / width
@@ -324,17 +342,18 @@ class PrintRoll(models.Model):
             fill = colors.get(p.lock_state, '#7CB342')
             label = html.escape(p.label or '')
             font_size = max(min(p.width_mm, p.height_mm) * 0.18, 8)
+            py = float(p.y_mm or 0.0) - y0
             parts.append(
                 '<rect x="%s" y="%s" width="%s" height="%s" fill="%s" fill-opacity="0.75" '
                 'stroke="#333" stroke-width="%s"/>'
-                % (p.x_mm, p.y_mm, p.width_mm, p.height_mm, fill, max(width * 0.002, 0.5))
+                % (p.x_mm, py, p.width_mm, p.height_mm, fill, max(width * 0.002, 0.5))
             )
             parts.append(
                 '<text x="%s" y="%s" font-size="%s" text-anchor="middle" '
                 'dominant-baseline="middle" fill="#111">%s</text>'
                 % (
                     p.x_mm + p.width_mm / 2.0,
-                    p.y_mm + p.height_mm / 2.0,
+                    py + p.height_mm / 2.0,
                     font_size,
                     label,
                 )
@@ -345,8 +364,8 @@ class PrintRoll(models.Model):
             '<span style="color:#7CB342;">■</span> 可動 '
             '<span style="color:#FB8C00;">■</span> 已鎖定 '
             '<span style="color:#546E7A;">■</span> 已印刷 '
-            '| 門幅 %s mm / 用料 %s mm / 利用率 %s%%'
-        ) % (width, round(self.used_length_mm or 0, 1), self.utilization_rate or 0)
+            '| 門幅 %s mm / 本單用料 %s mm / 利用率 %s%%'
+        ) % (width, round(self._content_length_mm(), 1), self.utilization_rate or 0)
         parts.append(legend)
         parts.append('</div></div>')
         return ''.join(parts)
@@ -373,13 +392,14 @@ class PrintRoll(models.Model):
         ) % (box_h / box_w * 100.0, box_w / box_h * 100.0, css_rot, flip)
 
     def _build_effect_html(self, max_w=900.0, max_h=300.0, min_h=0.0, img_size=512, show_label=True):
-        """印刷效果圖：與印刷池同方向，圖塊貼大圖項次預覽縮圖。"""
+        """印刷效果圖：與印刷池同方向，圖塊貼大圖項次預覽縮圖。
+
+        舊料接印時座標含歷史偏移；效果圖只畫本單圖塊區間，不空出舊單前段。
+        """
         self.ensure_one()
         width = self.roll_width_mm or 1.0
-        length = max(
-            [self.used_length_mm or 0.0, 1.0]
-            + [p.y_mm + p.height_mm for p in self.piece_ids]
-        )
+        y0, y1 = self._content_y_range()
+        length = max(y1 - y0, 1.0)
         scale = min(max_w / length, max_h / width)
         if min_h:
             scale = max(scale, min_h / width)
@@ -390,8 +410,24 @@ class PrintRoll(models.Model):
         pool = self.env['dtsc.print.pool']
         url_cache = {}
 
-        def preview_url(ml):
-            key = ml.checkout_line_id.id if ml else 0
+        def preview_url(piece_or_ml):
+            if hasattr(piece_or_ml, 'makeinline_id'):
+                piece = piece_or_ml
+                ml = piece.makeinline_id
+                key = (ml.id if ml else 0, piece.layout_file_id.id if piece.layout_file_id else piece.piece_idx)
+                if key not in url_cache:
+                    url = pool._makeinline_preview_url(
+                        ml,
+                        piece_idx=piece.piece_idx,
+                        layout_file_id=piece.layout_file_id.id if piece.layout_file_id else False,
+                    ) if ml else False
+                    if url and img_size:
+                        path, _sep, query = url.partition('?')
+                        url = '%s/%sx%s?%s' % (path, img_size, img_size, query)
+                    url_cache[key] = url
+                return url_cache[key]
+            ml = piece_or_ml
+            key = (ml.checkout_line_id.id if ml else 0, 0)
             if key not in url_cache:
                 url = pool._makeinline_preview_url(ml) if ml else False
                 if url and img_size:
@@ -413,14 +449,14 @@ class PrintRoll(models.Model):
                 'outline:1px solid rgba(0,0,0,.35);">'
                 % (
                     title,
-                    p.y_mm * scale,
-                    p.x_mm * scale,
-                    p.height_mm * scale,
-                    p.width_mm * scale,
+                    (float(p.y_mm or 0.0) - y0) * scale,
+                    float(p.x_mm or 0.0) * scale,
+                    float(p.height_mm or 0.0) * scale,
+                    float(p.width_mm or 0.0) * scale,
                     colors.get(p.lock_state, '#C5E1A5'),
                 )
             )
-            url = preview_url(p.makeinline_id)
+            url = preview_url(p)
             if url:
                 parts.append(
                     '<img src="%s" alt="" loading="lazy" style="%s"/>'
@@ -643,8 +679,9 @@ class PrintRoll(models.Model):
         y_extent = y1 - y0
         roll_w = float(self.roll_width_mm or 0) or max(p.x_mm + p.width_mm for p in pieces)
         pt_per_mm = 72.0 / 25.4
-        page_w = max(roll_w * pt_per_mm, 1.0)
-        page_h = max(y_extent * pt_per_mm, 1.0)
+        # 四捨五入到 0.01pt，避免浮點誤差讓 CropBox/貼圖座標出問題
+        page_w = max(round(roll_w * pt_per_mm, 2), 1.0)
+        page_h = max(round(y_extent * pt_per_mm, 2), 1.0)
         # 與本段相交的圖塊
         win_pieces = pieces.filtered(
             lambda p: p.y_mm < y1 - 1e-6 and (p.y_mm + p.height_mm) > y0 + 1e-6
@@ -653,9 +690,8 @@ class PrintRoll(models.Model):
         out = fitz.open()
         try:
             for pass_i in range(pass_count):
+                # new_page 已設 MediaBox；勿再 set_cropbox（新版 PyMuPDF 會報 CropBox not in MediaBox）
                 page = out.new_page(width=page_w, height=page_h)
-                # 裁切視窗：只顯示本段
-                page.set_cropbox(fitz.Rect(0, 0, page_w, page_h))
                 for p in win_pieces:
                     cl = p.makeinline_id.checkout_line_id
                     raw = src_cache[cl.id]
@@ -825,39 +861,49 @@ class PrintRoll(models.Model):
             return
 
         notes = []
-        # makeinline_id -> (PIL Image|None, dpi|None, warn|None, src_mode)
+        # (makeinline_id, layout_file_id|piece_idx) -> (PIL Image|None, dpi|None, warn|None, src_mode)
         tiff_cache = {}
         src_modes = set()
 
-        def load_source(ml):
+        def load_source(piece_or_ml, piece_idx=None, layout_file=None):
+            if hasattr(piece_or_ml, 'makeinline_id'):
+                piece = piece_or_ml
+                ml = piece.makeinline_id
+                piece_idx = piece.piece_idx if piece_idx is None else piece_idx
+                layout_file = piece.layout_file_id if layout_file is None else layout_file
+            else:
+                ml = piece_or_ml
             mid = ml.id if ml else 0
-            if mid in tiff_cache:
-                return tiff_cache[mid]
-            raw, fname = self._read_makeinline_tiff_bytes(ml)
+            lf_id = layout_file.id if layout_file else 0
+            cache_key = (mid, lf_id or int(piece_idx or 0))
+            if cache_key in tiff_cache:
+                return tiff_cache[cache_key]
+            raw, fname = self._read_makeinline_tiff_bytes(
+                ml, piece_idx=piece_idx, layout_file=layout_file or None,
+            )
             label = ml.display_name if ml else mid
             if not raw:
-                tiff_cache[mid] = (None, None, _('項次 %s 無 TIFF') % label, None)
-                return tiff_cache[mid]
+                tiff_cache[cache_key] = (None, None, _('項次 %s 無 TIFF') % label, None)
+                return tiff_cache[cache_key]
             if not self._tiff_magic_ok(raw):
                 msg = _(
                     '項次 %s 存檔不是有效 TIFF（可能是預覽/JPEG）。'
                     '請回大圖訂單重新上傳印刷原檔 TIFF。'
                 ) % label
-                tiff_cache[mid] = (None, None, msg, None)
-                return tiff_cache[mid]
+                tiff_cache[cache_key] = (None, None, msg, None)
+                return tiff_cache[cache_key]
             try:
                 img = Image.open(io.BytesIO(raw))
                 img.load()
                 src_dpi = self._read_pil_dpi(img)
                 src_mode = img.mode or ''
-                # 來源盡量保持原色彩空間；貼到 CMYK 畫布時再統一轉換
-                tiff_cache[mid] = (img, src_dpi, None, src_mode)
-                return tiff_cache[mid]
+                tiff_cache[cache_key] = (img, src_dpi, None, src_mode)
+                return tiff_cache[cache_key]
             except Exception as err:  # noqa: BLE001
                 msg = _('項次 %s TIFF 無法開啟：%s') % (label, err)
                 _logger.warning(msg)
-                tiff_cache[mid] = (None, None, msg, None)
-                return tiff_cache[mid]
+                tiff_cache[cache_key] = (None, None, msg, None)
+                return tiff_cache[cache_key]
 
         def infer_dpi_from_piece(p, img):
             """無 DPI 標籤時，用圖塊物理尺寸與像素反推。"""
@@ -1013,7 +1059,7 @@ class PrintRoll(models.Model):
         n_paste = max(len(win_pieces), 1)
         for i, p in enumerate(win_pieces):
             self._compose_progress(35.0 + 35.0 * i / n_paste, _('貼圖（%s/%s）') % (i + 1, n_paste))
-            src, _src_dpi, _warn, src_mode = load_source(p.makeinline_id)
+            src, _src_dpi, _warn, src_mode = load_source(p)
             tw = mm_to_px(p.width_mm, dpi)
             th = mm_to_px(p.height_mm, dpi)
             left = mm_to_px(p.x_mm, dpi)
@@ -1178,13 +1224,21 @@ class PrintRoll(models.Model):
             self.id, len(raw_out), fname,
         )
 
-    def _read_makeinline_tiff_bytes(self, makeinline):
-        """回傳 (raw_bytes|None, filename|None)。"""
+    def _read_makeinline_tiff_bytes(self, makeinline, piece_idx=None, layout_file=None):
+        """回傳 (raw_bytes|None, filename|None)。多圖時依 layout_file / piece_idx 取對應子圖。"""
         if not makeinline:
             return None, None
         cl = makeinline.checkout_line_id
         if not cl:
             return None, None
+        lf = layout_file
+        if lf is None and piece_idx is not None:
+            lf = cl._layout_file_for_piece_idx(piece_idx, makeinline.quantity)
+        if lf is None and getattr(self, 'layout_file_id', False):
+            pass
+        if lf:
+            return lf._read_layout_tiff_raw()
+        # 相容：行級單檔
         Att = self.env['ir.attachment'].sudo()
         att = Att.search([
             ('res_model', '=', 'dtsc.checkoutline'),
@@ -1204,6 +1258,10 @@ class PrintRoll(models.Model):
             else:
                 raw = base64.b64decode(data)
             return raw, cl.layout_tiff_filename
+        # 最後嘗試子表第一張
+        files = cl._layout_files_ordered()
+        if files:
+            return files[0]._read_layout_tiff_raw()
         return None, None
 
 
@@ -1216,6 +1274,18 @@ class PrintPiece(models.Model):
     roll_id = fields.Many2one('dtsc.print.roll', required=True, ondelete='cascade', index=True)
     order_line_id = fields.Many2one('dtsc.print.order.line', ondelete='cascade', index=True)
     makeinline_id = fields.Many2one('dtsc.makeinline', string='工單項次', index=True)
+    piece_idx = fields.Integer(
+        string='圖塊序',
+        default=0,
+        index=True,
+        help='穩定序號：file_idx × 項次數量 + copy_idx。多圖時用於對應哪一張印刷圖。',
+    )
+    layout_file_id = fields.Many2one(
+        'dtsc.checkout.layout.file',
+        string='印刷圖',
+        ondelete='set null',
+        index=True,
+    )
     label = fields.Char(string='標籤')
     x_mm = fields.Float(string='X(mm)')
     y_mm = fields.Float(string='Y(mm)')

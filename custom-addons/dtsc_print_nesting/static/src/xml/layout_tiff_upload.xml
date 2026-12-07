@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
     <t t-name="dtsc_print_nesting.LayoutTiffUploadField" owl="1">
-        <div class="o_layout_tiff_upload d-inline-flex align-items-center gap-1 flex-wrap" style="min-width: 10rem;">
+        <div class="o_layout_tiff_upload">
             <input
                 type="file"
                 class="d-none"
                 t-ref="fileInput"
+                multiple="multiple"
                 accept=".pdf,.ai,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff"
                 t-on-change="onFileChange"
             />
+
             <t t-if="state.uploading">
-                <div class="d-flex flex-column" style="min-width: 9rem;">
+                <div class="o_layout_tiff_upload_progress">
                     <span class="text-muted small" t-esc="progressText"/>
                     <div class="progress" style="height: 6px;">
                         <div
@@ -21,40 +23,50 @@
                     </div>
                 </div>
             </t>
-            <t t-elif="hasFile">
-                <span class="text-truncate" style="max-width: 12rem;" t-esc="displayName"/>
-                <button
-                    t-if="!props.readonly"
-                    type="button"
-                    class="btn btn-secondary btn-sm fa fa-pencil"
-                    title="重新上傳"
-                    t-on-click="onSelectClick"
-                />
-                <button
-                    t-if="props.record.resId"
-                    type="button"
-                    class="btn btn-secondary btn-sm fa fa-download"
-                    title="下載印刷 TIFF（上傳 PDF 後也會轉成 TIFF）"
-                    t-on-click="onDownloadClick"
-                />
-                <button
-                    t-if="!props.readonly"
-                    type="button"
-                    class="btn btn-secondary btn-sm fa fa-trash"
-                    title="清除"
-                    t-on-click="onClearClick"
-                />
-            </t>
-            <t t-else="">
+
+            <div class="o_layout_tiff_gallery" t-if="state.files.length">
+                <t t-foreach="state.files" t-as="file" t-key="file.id">
+                    <div class="o_layout_tiff_thumb" t-att-title="file.name">
+                        <t t-if="file.preview_url">
+                            <img t-att-src="file.preview_url" alt=""/>
+                        </t>
+                        <t t-else="">
+                            <div class="o_layout_tiff_thumb_empty">
+                                <span t-esc="file.index"/>
+                            </div>
+                        </t>
+                        <span class="o_layout_tiff_thumb_idx" t-esc="file.index"/>
+                        <button
+                            t-if="!props.readonly"
+                            type="button"
+                            class="o_layout_tiff_thumb_del"
+                            t-att-title="deleteTitle"
+                            t-on-click="(ev) => this.onDeleteOne(ev, file.id)"
+                        >×</button>
+                    </div>
+                </t>
+            </div>
+
+            <div class="o_layout_tiff_upload_actions">
                 <button
                     t-if="!props.readonly"
                     type="button"
                     class="btn btn-primary btn-sm"
-                    title="可選 PDF／AI／JPG／PNG／TIFF，系統會轉成印刷 TIFF"
+                    t-att-title="uploadTitle"
                     t-on-click="onSelectClick"
-                >上傳圖檔</button>
-                <span t-else="" class="text-muted">—</span>
-            </t>
+                >
+                    <t t-if="state.files.length">追加圖檔</t>
+                    <t t-else="">上傳圖檔</t>
+                </button>
+                <button
+                    t-if="!props.readonly and state.files.length"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    title="清除全部圖檔"
+                    t-on-click="onClearClick"
+                >全清</button>
+                <span t-if="props.readonly and !state.files.length" class="text-muted">—</span>
+            </div>
         </div>
     </t>
 </templates>

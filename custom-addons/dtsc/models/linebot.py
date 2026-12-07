@@ -702,7 +702,67 @@ class LeaveQuotaLog(models.Model):
             'note': note or False,
         })
 
-    
+
+class LeavePeriodSnapshot(models.Model):
+    """特休升档時結清上一档，只供假期查詢顯示，不參與扣假與過期額度。"""
+    _name = 'dtsc.leaveperiod'
+    _description = '特休區間結清紀錄'
+    _order = 'period_start asc, id asc'
+
+    worker_id = fields.Many2one(
+        'dtsc.workqrcode', string='員工', required=True, ondelete='cascade', index=True
+    )
+    leave_type = fields.Selection([
+        ('tx', '特休'),
+    ], string='假別', default='tx', required=True)
+    period_start = fields.Date('有效開始', required=True)
+    period_end = fields.Date('有效結束', required=True)
+    granted_hours = fields.Float('本期可休(小時)')
+    used_hours = fields.Float('已用(小時)')
+    remain_hours = fields.Float('結餘(小時)')
+
+    def snapshot_closed_tx(self, worker, period_start, period_end, remain_hours):
+        """結清上一档特休。沒有實際起迄就不記。同一區間只記一次。"""
+        if not worker or not period_start or not period_end:
+            return False
+        existing = self.sudo().search([
+            ('worker_id', '=', worker.id),
+            ('leave_type', '=', 'tx'),
+            ('period_start', '=', period_start),
+            ('period_end', '=', period_end),
+        ], limit=1)
+        if existing:
+            return existing
+        used = self._used_tx_hours(worker, period_start, period_end)
+        remain = float(remain_hours or 0.0)
+        return self.sudo().create({
+            'worker_id': worker.id,
+            'leave_type': 'tx',
+            'period_start': period_start,
+            'period_end': period_end,
+            'granted_hours': remain + used,
+            'used_hours': used,
+            'remain_hours': remain,
+        })
+
+    def _used_tx_hours(self, worker, period_start, period_end):
+        leaves = self.env['dtsc.leave'].sudo().search([
+            ('employee_id', '=', worker.id),
+            ('leave_type', '=', 'tx'),
+            ('state', 'in', ('approved', 'cancel_to_approved')),
+        ])
+        tz = pytz.timezone('Asia/Taipei')
+        total = 0.0
+        for leave in leaves:
+            if not leave.start_time:
+                continue
+            local_day = pytz.utc.localize(leave.start_time).astimezone(tz).date()
+            if local_day < period_start or local_day > period_end:
+                continue
+            total += float(leave.leave_hours or 0.0)
+        return total
+
+
 class Attendance(models.Model):
     _name = 'dtsc.attendance'
     _description = '打卡記錄'
@@ -1097,6 +1157,9 @@ class Attendance(models.Model):
                 note = (
                     f"特休分發：滿 {self.env['dtsc.leavequotalog']._format_threshold_label(best.days)}"
                     f"，上期未用 {old_available:g} 小時轉過期（只保留上期）後發放 {best.hours:g} 小時"
+                )
+                self.env['dtsc.leaveperiod'].snapshot_closed_tx(
+                    user, _as_date(old_start), _as_date(old_end), old_available
                 )
                 user.with_context(
                     **grant_ctx,

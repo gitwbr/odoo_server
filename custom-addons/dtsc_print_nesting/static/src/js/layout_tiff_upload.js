@@ -7,13 +7,11 @@ import { _t } from "@web/core/l10n/translation";
 import { sprintf } from "@web/core/utils/strings";
 import { formatFloat } from "@web/views/fields/formatters";
 import { standardFieldProps } from "@web/views/fields/standard_field_props";
-import { isBinarySize } from "@web/core/utils/binary";
-import { download } from "@web/core/network/download";
 
-import { Component, useRef, useState, onWillUpdateProps } from "@odoo/owl";
+import { Component, useRef, useState, onWillStart, onWillUpdateProps } from "@odoo/owl";
 
 /**
- * 大 TIFF 專用：multipart 直傳伺服器，不經 base64 + JSON-RPC（避免 Invalid string length）。
+ * 多圖上傳／預覽：縮圖橫排 + 單張刪除（×）+ 一次多選追加。
  */
 export class LayoutTiffUploadField extends Component {
     setup() {
@@ -22,47 +20,72 @@ export class LayoutTiffUploadField extends Component {
         this.fileInputRef = useRef("fileInput");
         this.state = useState({
             uploading: false,
-            phase: "", // uploading | processing
+            phase: "",
             progress: 0,
-            fileName: this.props.record.data.layout_tiff_filename || "",
+            files: [],
+            fileCount: this.props.record.data.layout_file_count || 0,
+            batchIndex: 0,
+            batchTotal: 0,
         });
-        onWillUpdateProps((nextProps) => {
-            this.state.fileName = nextProps.record.data.layout_tiff_filename || "";
+        onWillStart(() => this._loadGallery());
+        onWillUpdateProps(async (nextProps) => {
+            const nextId = nextProps.record.resId;
+            const prevId = this.props.record.resId;
+            const nextCount = nextProps.record.data.layout_file_count || 0;
+            if (nextId !== prevId || nextCount !== this.state.fileCount) {
+                this.state.fileCount = nextCount;
+                await this._loadGallery(nextId);
+            }
         });
     }
 
     get maxUploadSize() {
-        // 印刷原檔 TIFF 常 >100MB；取 session 與 512MB 較大者（仍受 nginx body 限制）
         const sessionMax = session.max_file_upload_size || 0;
         return Math.max(sessionMax, 512 * 1024 * 1024);
     }
 
-    get hasFile() {
-        // 綁定 layout_tiff_filename（Char）或舊 Binary；大檔絕不依賴 Binary 內容
-        return !!(this.state.fileName || this.props.value);
+    get uploadTitle() {
+        return _t("可一次多選；印刷池塊數＝圖張數×項次數量");
     }
 
-    get displayName() {
-        if (this.state.fileName) {
-            return this.state.fileName;
-        }
-        if (this.props.value && isBinarySize(this.props.value)) {
-            return this.props.value;
-        }
-        if (typeof this.props.value === "string") {
-            return this.props.value;
-        }
-        return "";
+    get deleteTitle() {
+        return _t("刪除此圖");
     }
 
     get progressText() {
+        const batch =
+            this.state.batchTotal > 1
+                ? ` (${this.state.batchIndex}/${this.state.batchTotal})`
+                : "";
         if (this.state.phase === "processing") {
-            return _t("處理中（轉 TIFF／尺寸／預覽）...");
+            return _t("處理中（轉 TIFF／尺寸／預覽）...") + batch;
         }
         if (this.state.phase === "uploading") {
-            return `${_t("上傳中")} ${this.state.progress}%`;
+            return `${_t("上傳中")} ${this.state.progress}%` + batch;
         }
-        return _t("上載中...");
+        return _t("上載中...") + batch;
+    }
+
+    async _loadGallery(lineId) {
+        const id = lineId || this.props.record.resId;
+        if (!id) {
+            this.state.files = [];
+            this.state.fileCount = 0;
+            return;
+        }
+        try {
+            const result = await this.rpc("/dtsc_print_nesting/layout_tiff/list", {
+                line_id: id,
+            });
+            if (result && result.error) {
+                console.warn("layout gallery", result.error);
+                return;
+            }
+            this.state.files = (result && result.files) || [];
+            this.state.fileCount = (result && result.file_count) || this.state.files.length;
+        } catch (e) {
+            console.warn("layout gallery load failed", e);
+        }
     }
 
     onSelectClick() {
@@ -96,25 +119,9 @@ export class LayoutTiffUploadField extends Component {
     }
 
     async onFileChange(ev) {
-        const file = ev.target.files && ev.target.files[0];
+        const files = ev.target.files ? Array.from(ev.target.files) : [];
         ev.target.value = "";
-        if (!file) {
-            return;
-        }
-        const lower = (file.name || "").toLowerCase();
-        const allowed = [".tif", ".tiff", ".jpg", ".jpeg", ".png", ".pdf", ".ai"];
-        if (!allowed.some((ext) => lower.endsWith(ext))) {
-            this.notification.add(_t("僅允許上傳 TIFF／PDF／AI／JPG／PNG"), { type: "danger" });
-            return;
-        }
-        if (file.size > this.maxUploadSize) {
-            this.notification.add(
-                sprintf(
-                    _t("所選檔案超過大小上限（%s）。"),
-                    formatFloat(this.maxUploadSize, { humanReadable: true })
-                ),
-                { type: "danger" }
-            );
+        if (!files.length) {
             return;
         }
         const lineId = this.props.record.resId;
@@ -122,61 +129,129 @@ export class LayoutTiffUploadField extends Component {
             this.notification.add(_t("請先保存訂單後再上傳圖檔。"), { type: "warning" });
             return;
         }
-
-        this.state.uploading = true;
-        this.state.phase = "uploading";
-        this.state.progress = 0;
-        try {
-            const formData = new FormData();
-            formData.append("csrf_token", odoo.csrf_token);
-            formData.append("line_id", String(lineId));
-            formData.append("ufile", file, file.name);
-
-            const raw = await this._postWithProgress(
-                "/dtsc_print_nesting/layout_tiff/upload",
-                formData,
-                (pct) => {
-                    this.state.progress = pct;
-                    if (pct >= 100) {
-                        this.state.phase = "processing";
-                    }
-                }
-            );
-            this.state.phase = "processing";
-            const result = JSON.parse(raw);
-            if (result.error) {
-                this.notification.add(result.error, { type: "danger" });
-                return;
-            }
-            this.state.fileName = result.filename || file.name;
-            // 先寫回當前列，預覽圖才會立刻顯示（僅 root.load 時 list 圖片常不刷新）
-            await this._applyUploadResultToRecord(result);
-            const note = result.convert_note ? `（${result.convert_note}）` : "";
-            if (result.has_preview === false) {
-                const reason = result.preview_error
-                    ? ` (${result.preview_error})`
-                    : "";
+        const allowed = [".tif", ".tiff", ".jpg", ".jpeg", ".png", ".pdf", ".ai"];
+        const valid = [];
+        for (const file of files) {
+            const lower = (file.name || "").toLowerCase();
+            if (!allowed.some((ext) => lower.endsWith(ext))) {
                 this.notification.add(
-                    _t("圖檔已轉成印刷 TIFF 並帶入尺寸，但預覽圖產生失敗。") + reason + note,
+                    sprintf(_t("略過不支援檔案：%s"), file.name || ""),
                     { type: "warning" }
                 );
-            } else if (result.converted) {
-                this.notification.add(_t("已轉成印刷 TIFF，可進印刷池") + note, {
-                    type: "success",
-                });
-            } else {
-                this.notification.add(_t("TIFF 上傳成功") + note, { type: "success" });
+                continue;
+            }
+            if (file.size > this.maxUploadSize) {
+                this.notification.add(
+                    sprintf(
+                        _t("檔案超過大小上限（%s）：%s"),
+                        formatFloat(this.maxUploadSize, { humanReadable: true }),
+                        file.name || ""
+                    ),
+                    { type: "danger" }
+                );
+                continue;
+            }
+            valid.push(file);
+        }
+        if (!valid.length) {
+            return;
+        }
+
+        this.state.uploading = true;
+        this.state.batchTotal = valid.length;
+        let ok = 0;
+        let lastResult = null;
+        try {
+            for (let i = 0; i < valid.length; i++) {
+                const file = valid[i];
+                this.state.batchIndex = i + 1;
+                this.state.phase = "uploading";
+                this.state.progress = 0;
+                const formData = new FormData();
+                formData.append("csrf_token", odoo.csrf_token);
+                formData.append("line_id", String(lineId));
+                formData.append("ufile", file, file.name);
+                const raw = await this._postWithProgress(
+                    "/dtsc_print_nesting/layout_tiff/upload",
+                    formData,
+                    (pct) => {
+                        this.state.progress = pct;
+                        if (pct >= 100) {
+                            this.state.phase = "processing";
+                        }
+                    }
+                );
+                this.state.phase = "processing";
+                const result = JSON.parse(raw);
+                if (result.error) {
+                    this.notification.add(result.error, { type: "danger" });
+                    continue;
+                }
+                ok += 1;
+                lastResult = result;
+            }
+            await this._loadGallery(lineId);
+            if (lastResult) {
+                await this._applyUploadResultToRecord(lastResult);
+            }
+            if (ok > 0) {
+                this.notification.add(
+                    sprintf(_t("已上傳 %s 張印刷圖"), ok),
+                    { type: "success" }
+                );
             }
         } catch (err) {
             console.error(err);
+            this.notification.add((err && err.message) || _t("上傳失敗"), { type: "danger" });
+        } finally {
+            this.state.uploading = false;
+            this.state.phase = "";
+            this.state.progress = 0;
+            this.state.batchIndex = 0;
+            this.state.batchTotal = 0;
+        }
+    }
+
+    async onDeleteOne(ev, fileId) {
+        ev.stopPropagation();
+        if (this.state.uploading || this.props.readonly) {
+            return;
+        }
+        const lineId = this.props.record.resId;
+        if (!lineId || !fileId) {
+            return;
+        }
+        this.state.uploading = true;
+        this.state.phase = "processing";
+        try {
+            const result = await this.rpc("/dtsc_print_nesting/layout_tiff/delete_one", {
+                line_id: lineId,
+                file_id: fileId,
+            });
+            if (result && result.error) {
+                this.notification.add(result.error, { type: "danger" });
+                return;
+            }
+            this.state.files = (result && result.files) || [];
+            this.state.fileCount = (result && result.file_count) || 0;
+            await this._applyUploadResultToRecord({
+                filename: (result && result.filename) || false,
+                file_count: this.state.fileCount,
+                preview: false,
+                has_preview: false,
+            });
+            // 刪後再拉一次，保證預覽 URL 與首張同步
+            await this._loadGallery(lineId);
+            this.notification.add(_t("已刪除該圖"), { type: "success" });
+        } catch (err) {
+            console.error(err);
             this.notification.add(
-                (err && err.message) || _t("上傳失敗"),
+                (err && err.data && err.data.message) || (err && err.message) || _t("刪除失敗"),
                 { type: "danger" }
             );
         } finally {
             this.state.uploading = false;
             this.state.phase = "";
-            this.state.progress = 0;
         }
     }
 
@@ -199,25 +274,20 @@ export class LayoutTiffUploadField extends Component {
                 this.notification.add(result.error, { type: "danger" });
                 return;
             }
-            this.state.fileName = "";
-            try {
-                await this._applyUploadResultToRecord({
-                    filename: false,
-                    bleed_width: this.props.record.data.layout_bleed_width,
-                    bleed_height: this.props.record.data.layout_bleed_height,
-                    colorspace: false,
-                    preview: false,
-                    has_preview: false,
-                });
-            } catch (uiErr) {
-                // 後端已清除成功；畫面刷新失敗不擋，請用戶重開表單即可
-                console.warn("layout tiff clear UI refresh", uiErr);
-            }
-            this.notification.add(_t("已清除圖檔"), { type: "success" });
+            this.state.files = [];
+            this.state.fileCount = 0;
+            await this._applyUploadResultToRecord({
+                filename: false,
+                file_count: 0,
+                colorspace: false,
+                preview: false,
+                has_preview: false,
+            });
+            this.notification.add(_t("已清除全部圖檔"), { type: "success" });
         } catch (err) {
             console.error(err);
             this.notification.add(
-                (err && (err.data && err.data.message)) || (err && err.message) || _t("清除失敗"),
+                (err && err.data && err.data.message) || (err && err.message) || _t("清除失敗"),
                 { type: "danger" }
             );
         } finally {
@@ -226,9 +296,6 @@ export class LayoutTiffUploadField extends Component {
         }
     }
 
-    /**
-     * 把 multipart 上傳結果同步到當前 x2many 行（含預覽 Binary）。
-     */
     async _applyUploadResultToRecord(result) {
         const record = this.props.record;
         if (!record || !result) {
@@ -237,6 +304,10 @@ export class LayoutTiffUploadField extends Component {
         const patch = {};
         if ("filename" in result) {
             patch.layout_tiff_filename = result.filename || false;
+        }
+        if ("file_count" in result) {
+            patch.layout_file_count = result.file_count || 0;
+            this.state.fileCount = result.file_count || 0;
         }
         if (result.bleed_width) {
             patch.layout_bleed_width = result.bleed_width;
@@ -248,13 +319,15 @@ export class LayoutTiffUploadField extends Component {
             patch.layout_tiff_colorspace = result.colorspace || false;
         }
         if ("preview" in result || "has_preview" in result) {
-            // image widget：有 base64 直接顯示；無則清空
             patch.layout_tiff_preview = result.preview || false;
         }
         if (Object.keys(patch).length) {
-            await record.update(patch);
+            try {
+                await record.update(patch);
+            } catch (e) {
+                console.warn("layout patch record", e);
+            }
         }
-        // 再從伺服器拉一次，讓 bin_size／附件 URL 與資料庫一致
         try {
             if (typeof record.load === "function") {
                 await record.load();
@@ -262,28 +335,8 @@ export class LayoutTiffUploadField extends Component {
                 await record.model.root.load();
             }
         } catch (e) {
-            // update 已足夠顯示預覽；reload 失敗不阻斷
             console.warn("layout tiff reload after upload", e);
         }
-    }
-
-    async onDownloadClick(ev) {
-        ev.stopPropagation();
-        if (!this.props.record.resId) {
-            return;
-        }
-        await download({
-            data: {
-                model: this.props.record.resModel,
-                id: this.props.record.resId,
-                // 實際二進位欄位固定為 layout_tiff（widget 可綁在 filename 上）
-                field: "layout_tiff",
-                filename_field: "layout_tiff_filename",
-                filename: this.state.fileName || "layout.tif",
-                download: true,
-            },
-            url: "/web/content",
-        });
     }
 }
 

@@ -25,3 +25,7 @@ access_dtsc_prepress_wizard_yw,dtsc.prepress.wizard yw,model_dtsc_prepress_wizar
 access_dtsc_print_roll_segment_sc,dtsc.print.roll.segment sc,model_dtsc_print_roll_segment,dtsc.group_dtsc_sc,1,1,1,1
 access_dtsc_print_roll_segment_mg,dtsc.print.roll.segment mg,model_dtsc_print_roll_segment,dtsc.group_dtsc_mg,1,1,1,1
 access_dtsc_print_roll_segment_bs,dtsc.print.roll.segment bs,model_dtsc_print_roll_segment,dtsc.group_dtsc_bs,1,0,0,0
+access_dtsc_checkout_layout_file_sc,dtsc.checkout.layout.file sc,model_dtsc_checkout_layout_file,dtsc.group_dtsc_sc,1,1,1,1
+access_dtsc_checkout_layout_file_mg,dtsc.checkout.layout.file mg,model_dtsc_checkout_layout_file,dtsc.group_dtsc_mg,1,1,1,1
+access_dtsc_checkout_layout_file_yw,dtsc.checkout.layout.file yw,model_dtsc_checkout_layout_file,dtsc.group_dtsc_yw,1,1,1,1
+access_dtsc_checkout_layout_file_bs,dtsc.checkout.layout.file bs,model_dtsc_checkout_layout_file,dtsc.group_dtsc_bs,1,0,0,0

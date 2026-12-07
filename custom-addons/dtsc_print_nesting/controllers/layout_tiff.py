@@ -76,7 +76,7 @@ class LayoutTiffController(http.Controller):
             line.check_access_rights('write')
             line.check_access_rule('write')
             line.clear_layout_tiff()
-            return {'ok': True}
+            return {'ok': True, 'file_count': 0, 'files': []}
         except AccessError:
             return {'error': _('無權清除此訂單行的圖檔。')}
         except UserError as err:
@@ -84,6 +84,54 @@ class LayoutTiffController(http.Controller):
         except Exception:
             _logger.exception('layout tiff clear failed')
             return {'error': _('清除失敗，請稍後再試或聯絡管理員。')}
+
+    @http.route(
+        '/dtsc_print_nesting/layout_tiff/list',
+        type='json',
+        auth='user',
+    )
+    def list_layout_tiff(self, line_id=None):
+        try:
+            line = request.env['dtsc.checkoutline'].browse(int(line_id or 0))
+            if not line.exists():
+                return {'error': _('訂單行不存在。')}
+            line.check_access_rights('read')
+            line.check_access_rule('read')
+            files = line._layout_files_gallery_data()
+            return {
+                'ok': True,
+                'files': files,
+                'file_count': len(files),
+                'filename': line.layout_tiff_filename or False,
+            }
+        except AccessError:
+            return {'error': _('無權讀取此訂單行的圖檔。')}
+        except UserError as err:
+            return {'error': err.args[0] if err.args else str(err)}
+        except Exception:
+            _logger.exception('layout tiff list failed')
+            return {'error': _('讀取圖檔清單失敗。')}
+
+    @http.route(
+        '/dtsc_print_nesting/layout_tiff/delete_one',
+        type='json',
+        auth='user',
+    )
+    def delete_one_layout_tiff(self, line_id=None, file_id=None):
+        try:
+            line = request.env['dtsc.checkoutline'].browse(int(line_id or 0))
+            if not line.exists():
+                return {'error': _('訂單行不存在。')}
+            line.check_access_rights('write')
+            line.check_access_rule('write')
+            return line.clear_one_layout_tiff_file(file_id)
+        except AccessError:
+            return {'error': _('無權刪除此圖檔。')}
+        except UserError as err:
+            return {'error': err.args[0] if err.args else str(err)}
+        except Exception:
+            _logger.exception('layout tiff delete_one failed')
+            return {'error': _('刪除失敗，請稍後再試。')}
 
     @http.route(
         '/dtsc_print_nesting/layout_ai/upload',

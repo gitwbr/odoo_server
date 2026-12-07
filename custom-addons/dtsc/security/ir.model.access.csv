@@ -95,6 +95,7 @@ access_dtsc_linebotlocation,dtsc.linebotlocation,model_dtsc_linebotlocation,dtsc
 access_dtsc_specialleave,dtsc.specialleave,model_dtsc_specialleave,dtsc.group_dtsc_bs,1,1,1,1
 access_dtsc_leavegrantlog,dtsc.leavegrantlog,model_dtsc_leavegrantlog,dtsc.group_dtsc_bs,1,1,1,1
 access_dtsc_leavequotalog,dtsc.leavequotalog,model_dtsc_leavequotalog,dtsc.group_dtsc_bs,1,1,1,1
+access_dtsc_leaveperiod,dtsc.leaveperiod,model_dtsc_leaveperiod,dtsc.group_dtsc_bs,1,1,1,1
 access_dtsc_department,dtsc.department,model_dtsc_department,dtsc.group_dtsc_bs,1,1,1,1
 access_dtsc_factory,dtsc.factory,model_dtsc_factory,dtsc.group_dtsc_bs,1,1,1,1
 access_dtsc_makeinfactoryline,dtsc.makeinfactoryline,model_dtsc_makeinfactoryline,dtsc.group_dtsc_bs,1,1,1,1

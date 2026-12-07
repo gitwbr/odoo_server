@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """印刷池：按材料可視化排版，舊料優先 + 預留新料，截斷鎖定成印刷單。
 
-圖塊可釘選（位置不動）與拖到其他可放門幅。
+圖塊可釘選、同捲拖移（按圖間距吸附）與拖到其他可放門幅。
 """
 import math
 from collections import defaultdict
@@ -347,11 +347,14 @@ class PrintPool(models.AbstractModel):
                 pin = pin_map.get((ml_id, idx)) if ml_id is not None and idx is not None else None
                 bleed_w = bleed_h = 0.0
                 preview_url = False
+                layout_file_id = meta_p.get('layout_file_id') or False
                 if ml_id:
                     ml_rec = self.env['dtsc.makeinline'].browse(ml_id)
                     if ml_rec.exists():
-                        bleed_w, bleed_h = ml_rec._parse_size_cm()
-                        preview_url = self._makeinline_preview_url(ml_rec)
+                        bleed_w, bleed_h = ml_rec._parse_size_cm_for_piece(idx)
+                        preview_url = self._makeinline_preview_url(
+                            ml_rec, piece_idx=idx, layout_file_id=layout_file_id,
+                        )
                 rotation = 90 if p.rotated else 0
                 flip_h = False
                 if pin:
@@ -377,11 +380,13 @@ class PrintPool(models.AbstractModel):
                     'makeinline_id': ml_id,
                     'line_qty_index': idx,
                     'piece_idx': idx,
+                    'layout_file_id': layout_file_id,
                     'pinned': bool(pin and pin.pinned),
                     'manual_material': bool(pin and pin.material_id),
                     'bleed_w_mm': bleed_w,
                     'bleed_h_mm': bleed_h,
                     'preview_url': preview_url,
+                    'gap_group': meta_p.get('gap_group') or '',
                 })
 
             history_pieces = self._history_pieces_for_lot(meta.get('lot_id'))
@@ -566,10 +571,75 @@ class PrintPool(models.AbstractModel):
             w, h = h, w
             rotation = (rotation - 90) % 360
 
-        if x + w > roll_w + 1e-3:
-            raise UserError(_(
-                '旋轉後寬度 %.1f mm 超出門幅 %.1f mm，請先移到可容納位置或改其他門幅。'
-            ) % (w, roll_w))
+        action_label = {
+            'flip_h': _('水平翻轉'),
+            'rotate_cw': _('右轉 90°'),
+            'rotate_ccw': _('左轉 90°'),
+        }.get(action, action)
+
+        # 旋轉會交換長寬；翻轉不改尺寸。位置不夠時給清楚原因，勿丟泛化 Server Error。
+        if action in ('rotate_cw', 'rotate_ccw'):
+            if x + w > roll_w + 1e-3:
+                raise UserError(_(
+                    '無法%(action)s：旋轉後橫向需要 %(need).1f mm，'
+                    '從目前位置（距門幅起點 %(x).1f mm）會超出門幅 %(roll).1f mm。'
+                    '請先把圖挪到可容納的位置再旋轉。'
+                ) % {
+                    'action': action_label,
+                    'need': w,
+                    'x': x,
+                    'roll': roll_w,
+                })
+            capacity = float(geometry.get('capacity_mm') or 0.0)
+            if capacity > 0 and y + h > capacity + 1e-3:
+                raise UserError(_(
+                    '無法%(action)s：旋轉後沿捲長需要 %(need).1f mm，'
+                    '從目前位置 %(y).1f mm 起會超出本捲可排長度 %(cap).1f mm。'
+                    '請先把圖往前挪再旋轉。'
+                ) % {
+                    'action': action_label,
+                    'need': h,
+                    'y': y,
+                    'cap': capacity,
+                })
+            # 與鄰圖間距衝突
+            occupied = []
+            for p in geometry.get('occupied') or []:
+                if not isinstance(p, dict):
+                    continue
+                if (
+                    int(p.get('makeinline_id') or 0) == ml.id
+                    and int(p.get('piece_idx') or p.get('line_qty_index') or 0) == idx
+                ):
+                    continue
+                occupied.append((
+                    float(p.get('x') or 0.0),
+                    float(p.get('y') or 0.0),
+                    float(p.get('w') or 0.0),
+                    float(p.get('h') or 0.0),
+                    p.get('gap_group') or '',
+                ))
+            if occupied:
+                demand_group = (
+                    geometry.get('gap_group')
+                    if geometry.get('gap_group') is not None
+                    else ml._print_film_gap_group()
+                ) or ''
+                gap = self._nest_gap_mm_for_material(mat)
+                gap_diff = self._nest_gap_diff_film_mm_for_material(mat)
+                margin = self._nest_margin_mm_for_material(mat)
+                engine = NestingEngine(
+                    roll_width=roll_w,
+                    gap=gap,
+                    margin=margin,
+                    allow_rotate=False,
+                    gap_diff_group=gap_diff,
+                )
+                if engine._collides(x, y, w, h, occupied, demand_group):
+                    raise UserError(_(
+                        '無法%(action)s：旋轉後會與鄰近圖塊重疊或間距不足（需保留約 %(gap).1f mm）。'
+                        '請先挪開一點再旋轉。'
+                    ) % {'action': action_label, 'gap': gap})
 
         Pin = self.env['dtsc.print.pool.pin']
         pin = Pin.search([
@@ -608,6 +678,146 @@ class PrintPool(models.AbstractModel):
             'flip_h': flip_h,
             'pinned': keep_pinned,
             'layout': layout,
+        }
+
+    @api.model
+    def relocate_piece_on_strip(self, makeinline_id, piece_idx, geometry):
+        """同捲內手動挪位：依圖間距吸附後釘選座標。
+
+        geometry: {
+          material_id, strip_key, lot_id,
+          x, y, w, h, rotation, rotated, flip_h, gap_group
+        }
+        """
+        ml = self.env['dtsc.makeinline'].browse(int(makeinline_id))
+        if not ml.exists():
+            raise UserError(_('項次不存在。'))
+        idx = int(piece_idx or 0)
+        geometry = geometry or {}
+        mat_id = int(geometry.get('material_id') or ml.print_material_id.id or 0)
+        if not mat_id:
+            raise UserError(_('無法判定圖塊所屬捲材。'))
+        mat = self.env['product.template'].browse(mat_id)
+        strip_key = geometry.get('strip_key') or False
+        if not strip_key:
+            raise UserError(_('缺少捲料條帶資訊。'))
+
+        w = float(geometry.get('w') or 0.0)
+        h = float(geometry.get('h') or 0.0)
+        if w <= 0 or h <= 0:
+            raise UserError(_('圖塊尺寸無效。'))
+        x = float(geometry.get('x') or 0.0)
+        y = float(geometry.get('y') or 0.0)
+        rotation = self._normalize_rotation(
+            geometry.get('rotation'), geometry.get('rotated'),
+        )
+        flip_h = bool(geometry.get('flip_h'))
+        demand_group = (
+            geometry.get('gap_group')
+            if geometry.get('gap_group') is not None
+            else ml._print_film_gap_group()
+        ) or ''
+
+        width_mm = float(
+            geometry.get('width_mm')
+            or (mat.roll_width_cm or 0.0) * 10.0
+            or 0.0
+        )
+        capacity = float(geometry.get('capacity_mm') or 0.0)
+        if not width_mm:
+            raise UserError(_('產品「%s」尚未設定寬度(cm)。') % mat.display_name)
+        if capacity <= 0:
+            # 後備：從條帶 meta 取容量，避免為取障礙物再全量排版一次
+            full_len_mm = (mat.roll_length_m or 0.0) * 1000.0 or 50000.0
+            strips_meta = self._build_strips(mat, width_mm, full_len_mm)
+            strip_meta = next((s for s in strips_meta if s.get('key') == strip_key), None)
+            if not strip_meta:
+                raise UserError(_('找不到目標捲料條帶。'))
+            if not strip_meta.get('packable', True):
+                raise UserError(_('此捲不可再排版。'))
+            capacity = float(strip_meta.get('capacity_mm') or 0.0)
+
+        moving_key = '%s:%s' % (ml.id, idx)
+        occupied = []
+        for p in geometry.get('occupied') or []:
+            if not isinstance(p, dict):
+                continue
+            if p.get('key') == moving_key:
+                continue
+            if (
+                int(p.get('makeinline_id') or 0) == ml.id
+                and int(p.get('piece_idx') or p.get('line_qty_index') or 0) == idx
+            ):
+                continue
+            occupied.append((
+                float(p.get('x') or 0.0),
+                float(p.get('y') or 0.0),
+                float(p.get('w') or 0.0),
+                float(p.get('h') or 0.0),
+                p.get('gap_group') or '',
+            ))
+
+        gap = self._nest_gap_mm_for_material(mat)
+        gap_diff = self._nest_gap_diff_film_mm_for_material(mat)
+        margin = self._nest_margin_mm_for_material(mat)
+        engine = NestingEngine(
+            roll_width=width_mm,
+            gap=gap,
+            margin=margin,
+            allow_rotate=False,
+            gap_diff_group=gap_diff,
+        )
+        sx, sy, guides_x, guides_y = engine.snap_position(
+            x, y, w, h, occupied, demand_group, capacity,
+        )
+        if engine._collides(sx, sy, w, h, occupied, demand_group):
+            raise UserError(_(
+                '此位置與其他圖塊間距不足（需保留 %.1f mm 空隙），請再挪一下。'
+            ) % gap)
+        if sx + w > width_mm - margin + 1e-3 or sy + h > capacity + 1e-3:
+            raise UserError(_('超出捲料可排範圍。'))
+
+        Pin = self.env['dtsc.print.pool.pin']
+        pin = Pin.search([
+            ('makeinline_id', '=', ml.id),
+            ('piece_idx', '=', idx),
+        ], limit=1)
+        vals = {
+            'makeinline_id': ml.id,
+            'piece_idx': idx,
+            'material_id': mat_id,
+            'in_buffer': False,
+            'pinned': True,
+            'strip_key': strip_key,
+            'lot_id': int(geometry['lot_id']) if geometry.get('lot_id') else False,
+            'x_mm': sx,
+            'y_mm': sy,
+            'width_mm': w,
+            'height_mm': h,
+            'rotated': rotation in (90, 270),
+            'rotation': rotation,
+            'flip_h': flip_h,
+            'orient_locked': bool(
+                (pin.orient_locked if pin else False) or flip_h or rotation
+            ),
+        }
+        if pin:
+            pin.write(vals)
+        else:
+            pin = Pin.create(vals)
+
+        # 只在寫入後重算一次；前端已樂觀停在落點，避免松手回閃
+        new_layout = self.get_material_layout(mat_id)
+        return {
+            'ok': True,
+            'pinned': True,
+            'x': sx,
+            'y': sy,
+            'guides_x': guides_x,
+            'guides_y': guides_y,
+            'layout': new_layout,
+            'makeinline_id': ml.id,
+            'piece_idx': idx,
         }
 
     @api.model
@@ -696,12 +906,11 @@ class PrintPool(models.AbstractModel):
 
         # 若該項次已無任何圖塊留在原 print_material_id，順便改預設分配
         piece_mat = self._piece_material_for_line(ml)
-        remain = max(int(ml.quantity or 0) - int(ml.print_placed_qty or 0), 0)
         still_on_default = any(
-            piece_mat.get(i) == (ml.print_material_id.id if ml.print_material_id else False)
-            for i in range(remain)
+            mid == (ml.print_material_id.id if ml.print_material_id else False)
+            for mid in piece_mat.values()
         )
-        if not still_on_default and remain > 0:
+        if not still_on_default and piece_mat:
             ml.print_material_id = mat.id
 
         return {
@@ -814,11 +1023,22 @@ class PrintPool(models.AbstractModel):
             for p in strip_pieces:
                 ml_id = p.get('makeinline_id')
                 rotation = self._normalize_rotation(p.get('rotation'), p.get('rotated'))
+                idx = p.get('piece_idx')
+                lf_id = p.get('layout_file_id') or False
+                if not lf_id and ml_id is not None and idx is not None:
+                    ml_rec = self.env['dtsc.makeinline'].browse(ml_id)
+                    if ml_rec.exists() and ml_rec.checkout_line_id:
+                        lf = ml_rec.checkout_line_id._layout_file_for_piece_idx(
+                            idx, ml_rec.quantity,
+                        )
+                        lf_id = lf.id if lf else False
                 Piece.create({
                     'order_id': order.id,
                     'roll_id': roll.id,
                     'order_line_id': line_by_ml[ml_id].id if ml_id in line_by_ml else False,
                     'makeinline_id': ml_id,
+                    'piece_idx': int(idx or 0),
+                    'layout_file_id': lf_id or False,
                     'label': p.get('label') or '',
                     'x_mm': p['x'],
                     'y_mm': p['y'] + y_off,
@@ -830,7 +1050,6 @@ class PrintPool(models.AbstractModel):
                     'lock_state': 'reserved',
                 })
                 # 已進印刷單：清掉對應釘選
-                idx = p.get('piece_idx')
                 if ml_id is not None and idx is not None:
                     Pin.search([
                         ('makeinline_id', '=', ml_id),
@@ -947,8 +1166,8 @@ class PrintPool(models.AbstractModel):
             ml = pin.makeinline_id
             if not ml:
                 continue
-            remain = max(int(ml.quantity or 0) - int(ml.print_placed_qty or 0), 0)
-            if pin.piece_idx is not None and int(pin.piece_idx) >= remain:
+            pending = set(ml._pending_piece_indices())
+            if pin.piece_idx not in pending:
                 continue
             pin.write({
                 'pinned': False,
@@ -1143,8 +1362,9 @@ class PrintPool(models.AbstractModel):
         """回傳 {piece_idx: material_id}（含 pin 覆蓋）。
 
         緩衝池圖塊回傳 False，不歸屬任何門幅、不進排版／轉單。
+        piece_idx 為穩定序號（圖張數 × 數量）。
         """
-        remain = max(int(ml.quantity or 0) - int(ml.print_placed_qty or 0), 0)
+        indices = ml._pending_piece_indices()
         default = ml.print_material_id.id if ml.print_material_id else False
         pins = {
             p.piece_idx: p
@@ -1153,7 +1373,7 @@ class PrintPool(models.AbstractModel):
             ])
         }
         result = {}
-        for i in range(remain):
+        for i in indices:
             pin = pins.get(i)
             if pin and pin.in_buffer:
                 result[i] = False
@@ -1173,14 +1393,14 @@ class PrintPool(models.AbstractModel):
             if not ml or not ml.exists():
                 continue
             # 已不在待排範圍則清掉緩衝標記
-            remain = max(int(ml.quantity or 0) - int(ml.print_placed_qty or 0), 0)
-            if pin.piece_idx >= remain or ml.print_state not in ('none', 'partial'):
+            pending = set(ml._pending_piece_indices())
+            if pin.piece_idx not in pending or ml.print_state not in ('none', 'partial'):
                 pin.in_buffer = False
                 continue
             if ml.make_order_id and ml.make_order_id.install_state in ('stock_in', 'cancel'):
                 pin.in_buffer = False
                 continue
-            w, h = ml._parse_size_cm()
+            w, h = ml._parse_size_cm_for_piece(pin.piece_idx)
             rot = self._normalize_rotation(pin.rotation, pin.rotated)
             cl = ml.checkout_line_id
             out.append({
@@ -1189,7 +1409,7 @@ class PrintPool(models.AbstractModel):
                 'piece_idx': pin.piece_idx,
                 'checkout_line_id': cl.id if cl else False,
                 'label': '%s-%s' % (ml.make_order_id.name or '', ml.sequence or ''),
-                'preview_url': self._makeinline_preview_url(ml),
+                'preview_url': self._makeinline_preview_url(ml, piece_idx=pin.piece_idx),
                 'bleed_w_mm': w,
                 'bleed_h_mm': h,
                 'rotation': rot,
@@ -1212,8 +1432,7 @@ class PrintPool(models.AbstractModel):
         if not ml:
             raise UserError(_('項次不存在。'))
         idx = int(piece_idx or 0)
-        remain = max(int(ml.quantity or 0) - int(ml.print_placed_qty or 0), 0)
-        if idx < 0 or idx >= remain:
+        if idx not in set(ml._pending_piece_indices()):
             raise UserError(_('此圖塊已不在待排範圍。'))
         mat_id = int(material_id or 0) or (ml.print_material_id.id if ml.print_material_id else 0)
         if not mat_id:
@@ -1315,20 +1534,23 @@ class PrintPool(models.AbstractModel):
         fixed_by_strip = defaultdict(list)
         lines = self._pending_makeinlines_base()
         for ml in lines:
-            qty = int(ml.quantity or 0)
-            placed = int(ml.print_placed_qty or 0)
-            remain = max(qty - placed, 0)
-            if remain <= 0:
+            indices = ml._pending_piece_indices()
+            if not indices:
                 continue
-            w, h = ml._parse_size_cm()
-            if not w or not h:
-                continue
-            label = '%s-%s' % (ml.make_order_id.name or '', ml.sequence or '')
-            # 逐塊有效門幅（含拖到其他規格的覆蓋）
+            base_label = '%s-%s' % (ml.make_order_id.name or '', ml.sequence or '')
+            n_img = ml._layout_image_count()
             piece_mats = self._piece_material_for_line(ml)
-            for i in range(remain):
+            for i in indices:
                 if piece_mats.get(i) != mat.id:
                     continue
+                w, h = ml._parse_size_cm_for_piece(i)
+                if not w or not h:
+                    continue
+                label = base_label
+                if n_img > 1:
+                    qty = max(int(ml.quantity or 0), 1)
+                    file_idx = int(i) // qty
+                    label = '%s#%s' % (base_label, file_idx + 1)
                 pin = pin_map.get((ml.id, i))
                 if pin and pin.pinned and pin.width_mm > 0 and pin.height_mm > 0:
                     sk = pin.strip_key if pin.strip_key in strip_keys else fallback_key
@@ -1345,10 +1567,13 @@ class PrintPool(models.AbstractModel):
 
     def _piece_to_demand(self, ml, idx, label, w, h, pin=None):
         """自由需求；若有 pin 上的旋轉／翻轉偏好則帶入 force_rotation。"""
+        cl = ml.checkout_line_id
+        lf = cl._layout_file_for_piece_idx(idx, ml.quantity) if cl else False
         meta = {
             'makeinline_id': ml.id,
             'label': label,
             'idx': idx,
+            'layout_file_id': lf.id if lf else False,
             'gap_group': ml._print_film_gap_group() if ml else '',
         }
         if pin:
@@ -1368,9 +1593,12 @@ class PrintPool(models.AbstractModel):
 
     def _pin_to_demand(self, pin):
         ml = pin.makeinline_id
-        w, h = ml._parse_size_cm()
-        # 若釘選有旋轉後尺寸，還原需求用原始出血尺寸
+        w, h = ml._parse_size_cm_for_piece(pin.piece_idx)
+        n_img = ml._layout_image_count()
         label = '%s-%s' % (ml.make_order_id.name or '', ml.sequence or '')
+        if n_img > 1:
+            qty = max(int(ml.quantity or 0), 1)
+            label = '%s#%s' % (label, int(pin.piece_idx) // qty + 1)
         return self._piece_to_demand(ml, pin.piece_idx, label, w, h, pin)
 
     def _pin_to_placement(self, pin):
@@ -1476,10 +1704,20 @@ class PrintPool(models.AbstractModel):
         return remaining, used, capacity
 
     @api.model
-    def _checkout_preview_url(self, checkout_line):
-        """大圖項次 TIFF 預覽圖 URL（不讀二進位內容）。"""
+    def _checkout_preview_url(self, checkout_line, layout_file_id=None, piece_idx=None, quantity=None):
+        """大圖項次／子圖 TIFF 預覽 URL（不讀二進位內容）。"""
         if not checkout_line:
             return False
+        lf = False
+        if layout_file_id:
+            lf = self.env['dtsc.checkout.layout.file'].browse(int(layout_file_id))
+            if not lf.exists():
+                lf = False
+        elif piece_idx is not None:
+            lf = checkout_line._layout_file_for_piece_idx(piece_idx, quantity or 1)
+        if lf:
+            # 多圖上傳後預覽附件可能缺失；現場從 TIFF 補生再回傳 URL
+            return lf._preview_url() or False
         att = self.env['ir.attachment'].sudo().search([
             ('res_model', '=', 'dtsc.checkoutline'),
             ('res_id', '=', checkout_line.id),
@@ -1494,10 +1732,15 @@ class PrintPool(models.AbstractModel):
         )
 
     @api.model
-    def _makeinline_preview_url(self, makeinline):
+    def _makeinline_preview_url(self, makeinline, piece_idx=None, layout_file_id=None):
         if not makeinline:
             return False
-        return self._checkout_preview_url(makeinline.checkout_line_id)
+        return self._checkout_preview_url(
+            makeinline.checkout_line_id,
+            layout_file_id=layout_file_id,
+            piece_idx=piece_idx,
+            quantity=makeinline.quantity,
+        )
 
     def _history_pieces_for_lot(self, lot_id):
         """舊料已占用區：已確認／已印刷圖塊（灰塊顯示印刷單號）。"""

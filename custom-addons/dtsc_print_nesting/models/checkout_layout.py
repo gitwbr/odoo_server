@@ -52,42 +52,12 @@ class CheckoutLayout(models.Model):
         )
         return str(val).strip().lower() in ('1', 'true', 'yes', 'y')
 
-    def _layout_tiff_check_lines(self):
-        """需檢查的項次：功能開啟 + 捲料 + 會進內部工單(make_in/make_om)。"""
-        self.ensure_one()
-        if not self._is_layout_tiff_check_enabled():
-            return self.env['dtsc.checkoutline']
-        return self.product_ids.filtered(
-            lambda l: l.is_roll_material and l.is_purchse in ('make_in', 'make_om')
-        )
-
     def in_out_check(self):
-        """訂單確認（轉工單）前：內部工單捲料項次須已上傳 TIFF 且出血寬高有值。"""
-        for checkout in self:
-            targets = checkout._layout_tiff_check_lines()
-            if not targets:
-                continue
-            # 勿用 bool(layout_tiff)：會把整份大 TIFF 讀進記憶體
-            missing = targets.filtered(lambda l: not l._has_layout_tiff_file())
-            if missing:
-                seqs = ', '.join(str(l.sequence) for l in missing.sorted('sequence'))
-                raise UserError(
-                    _('自動排版：以下內部工單捲料項次尚未上傳印刷圖檔，無法轉工單。'
-                      '請至「自動排版」上傳 TIFF／PDF／AI／JPG／PNG（會自動轉成印刷 TIFF）後再確認：%s')
-                    % seqs
-                )
-            bad_size = targets.filtered(
-                lambda l: (
-                    not (l.layout_bleed_width or '').strip()
-                    or not (l.layout_bleed_height or '').strip()
-                )
-            )
-            if bad_size:
-                seqs = ', '.join(str(l.sequence) for l in bad_size.sorted('sequence'))
-                raise UserError(
-                    _('自動排版：以下內部工單捲料項次尚未填寫出血後寬高，無法轉工單。'
-                      '請至「自動排版」標籤補齊後再確認：%s') % seqs
-                )
+        """轉工單不再强制每筆都已上傳印刷圖。
+
+        未上傳圖檔的捲料項次仍可轉工單，只是不會進入印刷池
+        （見 makeinline.need_print_nesting）；補傳後再自動進池。
+        """
         return super().in_out_check()
 
 
@@ -100,6 +70,7 @@ class CheckOutLineLayout(models.Model):
         'layout_bleed_width', 'layout_bleed_height',
         'layout_tiff', 'layout_tiff_filename',
         'layout_tiff_preview', 'layout_tiff_colorspace',
+        'layout_file_ids', 'layout_file_count',
         'layout_source_pdf', 'layout_source_pdf_filename', 'layout_pass_count',
         'layout_ai', 'layout_ai_filename',
         'layout_ai_pdf_compatible', 'layout_ai_page_count',
@@ -140,7 +111,23 @@ class CheckOutLineLayout(models.Model):
         help='自動排版用尺寸（cm）。上傳 TIFF 後依檔案像素/DPI 自動帶入，可手動改。',
         copy=False,
     )
-    layout_tiff = fields.Binary(string='排版 TIFF', attachment=True, copy=False)
+    layout_file_ids = fields.One2many(
+        'dtsc.checkout.layout.file',
+        'checkout_line_id',
+        string='印刷圖清單',
+        copy=False,
+    )
+    layout_file_count = fields.Integer(
+        string='印刷圖張數',
+        compute='_compute_layout_file_count',
+        store=True,
+    )
+    layout_tiff = fields.Binary(
+        string='排版 TIFF',
+        attachment=True,
+        copy=False,
+        help='相容欄位：同步為印刷圖清單第一張，供舊邏輯／進池判斷使用。',
+    )
     layout_tiff_filename = fields.Char(string='印刷圖檔', copy=False)
     layout_tiff_colorspace = fields.Char(
         string='色彩模式',
@@ -189,6 +176,14 @@ class CheckOutLineLayout(models.Model):
     )
     layout_prepress_message = fields.Char(string='印前訊息', copy=False, readonly=True)
 
+    @api.depends('layout_file_ids', 'layout_file_ids.layout_tiff_filename', 'layout_tiff_filename')
+    def _compute_layout_file_count(self):
+        for rec in self:
+            n = len(rec.layout_file_ids.filtered(lambda f: f.layout_tiff_filename))
+            if not n and rec.layout_tiff_filename:
+                n = 1
+            rec.layout_file_count = n
+
     @api.model
     def _layout_tiff_colorspace_label(self, mode):
         """Pillow mode → 顯示用色彩模式。"""
@@ -201,9 +196,130 @@ class CheckOutLineLayout(models.Model):
             return '灰度'
         return mode or ''
 
-    def _has_layout_tiff_file(self):
-        """是否已有印刷 TIFF（只查附件 metadata，不讀檔內容）。"""
+    def _layout_files_ordered(self):
+        """有印刷圖的子檔，依 sequence/id。"""
         self.ensure_one()
+        return self.layout_file_ids.filtered(
+            lambda f: f.layout_tiff_filename
+        ).sorted(lambda f: (f.sequence, f.id))
+
+    def _layout_image_count(self):
+        """進印刷池用的圖張數（子表優先；相容舊單檔）。"""
+        self.ensure_one()
+        files = self._layout_files_ordered()
+        if files:
+            return len(files)
+        return 1 if self._has_layout_tiff_file() else 0
+
+    def _layout_file_for_piece_idx(self, piece_idx, quantity):
+        """piece_idx = file_idx * quantity + copy_idx → 對應子圖。無子表則回 False。"""
+        self.ensure_one()
+        files = self._layout_files_ordered()
+        if not files:
+            return self.env['dtsc.checkout.layout.file']
+        qty = max(int(quantity or 0), 1)
+        file_idx = int(piece_idx or 0) // qty
+        if file_idx < 0 or file_idx >= len(files):
+            return self.env['dtsc.checkout.layout.file']
+        return files[file_idx]
+
+    def _sync_layout_files_to_line(self):
+        """把第一張子圖同步到行上相容欄位（進池判斷／舊預覽）。"""
+        Attachment = self.env['ir.attachment'].sudo().with_context(image_no_postprocess=True)
+        for rec in self:
+            first = rec._layout_files_ordered()[:1]
+            if not first:
+                # 僅清檔名字段；附件由 clear 處理
+                if rec.layout_tiff_filename or rec.layout_tiff_colorspace:
+                    models.Model.write(rec, {
+                        'layout_tiff_filename': False,
+                        'layout_tiff_colorspace': False,
+                    })
+                continue
+            f = first
+            updates = {
+                'layout_tiff_filename': f.layout_tiff_filename,
+                'layout_tiff_colorspace': f.layout_tiff_colorspace or False,
+            }
+            if (f.layout_bleed_width or '').strip():
+                updates['layout_bleed_width'] = f.layout_bleed_width
+            if (f.layout_bleed_height or '').strip():
+                updates['layout_bleed_height'] = f.layout_bleed_height
+            # 預覽：缺縮圖時先從 TIFF 補生，再複製到行上
+            f._ensure_preview_attachment()
+            src_prev = Attachment.search([
+                ('res_model', '=', 'dtsc.checkout.layout.file'),
+                ('res_id', '=', f.id),
+                ('res_field', '=', 'layout_tiff_preview'),
+                ('file_size', '>', 0),
+            ], limit=1)
+            Attachment.search([
+                ('res_model', '=', rec._name),
+                ('res_id', '=', rec.id),
+                ('res_field', '=', 'layout_tiff_preview'),
+            ]).unlink()
+            if src_prev and src_prev.datas:
+                Attachment.create({
+                    'name': src_prev.name or 'preview.jpg',
+                    'res_model': rec._name,
+                    'res_id': rec.id,
+                    'res_field': 'layout_tiff_preview',
+                    'type': 'binary',
+                    'datas': src_prev.with_context(bin_size=False).datas,
+                    'mimetype': src_prev.mimetype or 'image/jpeg',
+                })
+            # 行級 layout_tiff 大檔不複製，避免雙倍佔用；讀取走子表
+            models.Model.write(rec, updates)
+            rec.invalidate_recordset([
+                'layout_tiff_preview', 'layout_tiff_filename', 'layout_file_count',
+            ])
+
+    def _ensure_legacy_layout_file(self):
+        """舊資料只有行級 layout_tiff 時，補一筆子表以便多圖邏輯統一。"""
+        self.ensure_one()
+        if self.layout_file_ids:
+            return self.layout_file_ids[:1]
+        if not self._has_layout_tiff_file():
+            return self.env['dtsc.checkout.layout.file']
+        # 盡量搬移附件到子表
+        Attachment = self.env['ir.attachment'].sudo().with_context(image_no_postprocess=True)
+        att = Attachment.search([
+            ('res_model', '=', self._name),
+            ('res_id', '=', self.id),
+            ('res_field', '=', 'layout_tiff'),
+            ('file_size', '>', 0),
+        ], limit=1)
+        lf = self.env['dtsc.checkout.layout.file'].create({
+            'checkout_line_id': self.id,
+            'sequence': 10,
+            'layout_tiff_filename': self.layout_tiff_filename or (att.name if att else 'layout.tif'),
+            'layout_bleed_width': self.layout_bleed_width,
+            'layout_bleed_height': self.layout_bleed_height,
+            'layout_tiff_colorspace': self.layout_tiff_colorspace,
+        })
+        if att:
+            att.write({
+                'res_model': 'dtsc.checkout.layout.file',
+                'res_id': lf.id,
+            })
+            lf.invalidate_recordset(['layout_tiff'])
+        prev = Attachment.search([
+            ('res_model', '=', self._name),
+            ('res_id', '=', self.id),
+            ('res_field', '=', 'layout_tiff_preview'),
+        ], limit=1)
+        if prev:
+            prev.copy({
+                'res_model': 'dtsc.checkout.layout.file',
+                'res_id': lf.id,
+            })
+        return lf
+
+    def _has_layout_tiff_file(self):
+        """是否已有印刷 TIFF（子表或行級相容欄位）。"""
+        self.ensure_one()
+        if self.layout_file_ids.filtered(lambda f: f.layout_tiff_filename):
+            return True
         if self.layout_tiff_filename:
             return True
         return bool(self.env['ir.attachment'].sudo().search([
@@ -467,25 +583,29 @@ class CheckOutLineLayout(models.Model):
                 '檔案不是有效的 TIFF（檔頭不符）。請重新匯出印刷用 TIFF 後再上傳。'
             ))
 
-    def _store_layout_tiff_raw(self, raw, filename, need_preview=True):
-        """multipart 上傳任意支援圖檔 → 統一轉印刷 TIFF → 寫入 filestore／尺寸／預覽。
+    def _store_layout_tiff_raw(self, raw, filename, need_preview=True, replace_all=False):
+        """multipart 上傳 → 轉印刷 TIFF → **追加**到印刷圖清單（可多張）。
 
-        先轉換與解析再落盤：失敗時不會清掉舊檔或留下半成品附件。
+        replace_all=True 時先清空再寫入（舊「覆蓋」行為）。
         need_preview=False 對應印前「不拍縮圖」。
         """
         self.ensure_one()
+        if replace_all:
+            self.layout_file_ids.unlink()
+        else:
+            # 舊單檔遷移到子表，避免「追加」後仍有幽靈行級檔
+            self._ensure_legacy_layout_file()
+
         converted = self._convert_upload_to_print_tiff(raw, filename)
         tiff_raw = converted['tiff_bytes']
         store_name = converted['store_filename']
 
-        # 先解析（失敗直接拋錯；預覽失敗不阻斷上傳）
         info = self._process_layout_tiff(
             tiff_raw,
             need_size=True,
             need_preview=bool(need_preview),
         )
         if not info.get('bleed_width') or not info.get('bleed_height'):
-            # 轉換階段已盡力寫入 DPI；仍失敗則用轉換 meta／訂單尺寸補
             bw, bh = converted.get('bleed_width'), converted.get('bleed_height')
             if bw and bh:
                 info['bleed_width'] = bw
@@ -493,50 +613,47 @@ class CheckOutLineLayout(models.Model):
             else:
                 raise UserError(_('無法取得出血後尺寸，請確認檔案含 DPI，或先填寫產品寬高。'))
 
-        # 必須跳過 base.image_autoresize：否則 TIFF 會被壓成 ≤1920 JPEG，印刷檔毀損
-        Attachment = self.env['ir.attachment'].with_context(image_no_postprocess=True)
-        old = Attachment.search([
-            ('res_model', '=', self._name),
-            ('res_id', '=', self.id),
-            ('res_field', '=', 'layout_tiff'),
-        ])
-        old.unlink()
+        seq = (max(self.layout_file_ids.mapped('sequence') or [0]) + 10)
+        lf = self.env['dtsc.checkout.layout.file'].create({
+            'checkout_line_id': self.id,
+            'sequence': seq,
+            'layout_tiff_filename': store_name,
+            'layout_bleed_width': info['bleed_width'],
+            'layout_bleed_height': info['bleed_height'],
+            'layout_tiff_colorspace': info.get('colorspace') or False,
+        })
+        Attachment = self.env['ir.attachment'].sudo().with_context(image_no_postprocess=True)
         Attachment.create({
             'name': store_name,
-            'res_model': self._name,
-            'res_id': self.id,
+            'res_model': 'dtsc.checkout.layout.file',
+            'res_id': lf.id,
             'res_field': 'layout_tiff',
             'type': 'binary',
             'raw': tiff_raw,
             'mimetype': 'image/tiff',
         })
-        self.invalidate_recordset(['layout_tiff'])
-
-        updates = {
-            'layout_tiff_filename': store_name,
-            'layout_bleed_width': info['bleed_width'],
-            'layout_bleed_height': info['bleed_height'],
-            'layout_tiff_colorspace': info.get('colorspace') or False,
-            'layout_pass_count': int(converted.get('pass_count') or 1) or 1,
-        }
+        lf.invalidate_recordset(['layout_tiff'])
         if info.get('preview'):
-            updates['layout_tiff_preview'] = info['preview']
-        else:
-            updates['layout_tiff_preview'] = False
-            if need_preview:
-                _logger.warning(
-                    'line %s TIFF 預覽未產生%s',
-                    self.id,
-                    (': ' + info['preview_error']) if info.get('preview_error') else '',
-                )
-        models.Model.write(self, updates)
+            # 必須用附件 raw 寫入；Binary write 常被圖片後處理吃掉 → 印刷池只剩綠塊
+            lf._store_preview_b64(info['preview'])
+        elif need_preview:
+            _logger.warning(
+                'line %s file %s TIFF 預覽未產生%s',
+                self.id, lf.id,
+                (': ' + info['preview_error']) if info.get('preview_error') else '',
+            )
 
-        # 多面源：保留完整 PDF／相容 AI，供多面印刷單按遍數整合
+        # 多面源仍掛在「行」上（第一張／最後一張 PDF）；多圖時以最後上傳的向量檔為準
         src_ext = self._layout_source_ext(filename)
-        if src_ext in _LAYOUT_VECTOR_EXTS and converted.get('pass_count', 1) >= 1:
+        pass_count = int(converted.get('pass_count') or 1) or 1
+        if src_ext in _LAYOUT_VECTOR_EXTS and pass_count >= 1:
             self._store_layout_source_pdf_raw(raw, filename)
-        else:
+            models.Model.write(self, {'layout_pass_count': pass_count})
+        elif not self.layout_file_ids:
             self._clear_layout_source_pdf()
+
+        self._sync_layout_files_to_line()
+        self.invalidate_recordset(['layout_file_ids', 'layout_file_count'])
 
         preview = info.get('preview') or False
         if isinstance(preview, bytes):
@@ -548,14 +665,16 @@ class CheckOutLineLayout(models.Model):
             'source_filename': filename,
             'converted': converted.get('converted', False),
             'convert_note': converted.get('note') or '',
-            'pass_count': updates['layout_pass_count'],
-            'bleed_width': updates.get('layout_bleed_width'),
-            'bleed_height': updates.get('layout_bleed_height'),
-            'colorspace': updates.get('layout_tiff_colorspace') or '',
+            'pass_count': pass_count,
+            'bleed_width': info.get('bleed_width'),
+            'bleed_height': info.get('bleed_height'),
+            'colorspace': info.get('colorspace') or '',
             'preview': preview,
             'has_preview': bool(preview),
             'preview_error': info.get('preview_error') or '',
             'tiff_size': human_size(len(tiff_raw)),
+            'file_id': lf.id,
+            'file_count': self._layout_image_count(),
         }
 
     # ------------------------------------------------------------------
@@ -835,10 +954,10 @@ class CheckOutLineLayout(models.Model):
             rec.invalidate_recordset(['layout_source_pdf'])
 
     def clear_layout_tiff(self):
-        """清除 TIFF 附件與預覽（不經 Binary onchange）。"""
-        # 附件 create_uid 可能不是當前用戶；必須 sudo 才能清掉別人上傳的檔
+        """清除全部印刷圖（子表 + 行級相容欄位）。"""
         Attachment = self.env['ir.attachment'].sudo()
         for rec in self:
+            rec.layout_file_ids.unlink()
             Attachment.search([
                 ('res_model', '=', rec._name),
                 ('res_id', '=', rec.id),
@@ -852,8 +971,47 @@ class CheckOutLineLayout(models.Model):
             })
             rec.invalidate_recordset([
                 'layout_tiff', 'layout_tiff_preview', 'layout_source_pdf',
+                'layout_file_ids', 'layout_file_count',
             ])
         return True
+
+    def _layout_files_gallery_data(self):
+        """前端多圖預覽用：[{id, name, preview_url, sequence}, ...]。"""
+        self.ensure_one()
+        self._ensure_legacy_layout_file()
+        out = []
+        for idx, lf in enumerate(self._layout_files_ordered()):
+            preview_url = False
+            url = lf._preview_url()
+            if url:
+                preview_url = '%s&width=128&height=128' % url
+            out.append({
+                'id': lf.id,
+                'name': lf.layout_tiff_filename or _('圖 %s') % (idx + 1),
+                'preview_url': preview_url,
+                'sequence': lf.sequence,
+                'index': idx + 1,
+            })
+        return out
+
+    def clear_one_layout_tiff_file(self, file_id):
+        """刪除單張印刷圖。"""
+        self.ensure_one()
+        lf = self.env['dtsc.checkout.layout.file'].browse(int(file_id or 0))
+        if not lf.exists() or lf.checkout_line_id.id != self.id:
+            raise UserError(_('找不到要刪除的圖檔。'))
+        lf.unlink()
+        self._sync_layout_files_to_line()
+        self.invalidate_recordset([
+            'layout_file_ids', 'layout_file_count',
+            'layout_tiff_filename', 'layout_tiff_preview',
+        ])
+        return {
+            'ok': True,
+            'file_count': self._layout_image_count(),
+            'files': self._layout_files_gallery_data(),
+            'filename': self.layout_tiff_filename or False,
+        }
 
     # ------------------------------------------------------------------
     # AI 來源檔

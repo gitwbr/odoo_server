@@ -124,6 +124,81 @@ class NestingEngine:
                 return True
         return False
 
+    def snap_position(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        occupied: List[Tuple[float, float, float, float, str]],
+        demand_group: str,
+        capacity: float,
+        snap_dist: Optional[float] = None,
+    ) -> Tuple[float, float, List[float], List[float]]:
+        """把 (x,y) 吸到邊距／圖間距對齊線；回傳 (sx, sy, x_guides, y_guides)。
+
+        吸附距離預設約為同膜間距的 60%（至少 2mm），與排版空隙一致。
+        """
+        margin = self.margin
+        roll_w = self.roll_width
+        base_gap = self.gap
+        if snap_dist is None:
+            snap_dist = max(base_gap * 0.6, 2.0)
+
+        x_cands = {margin, max(roll_w - margin - w, margin)}
+        y_cands = {margin, max(float(capacity) - h, margin), 0.0}
+        for ox, oy, ow, oh, og in occupied:
+            g = self._gap_for(demand_group, og)
+            x_cands.add(ox + ow + g)
+            x_cands.add(ox - w - g)
+            y_cands.add(oy + oh + g)
+            y_cands.add(oy - h - g)
+
+        def _nearest(val: float, cands) -> Tuple[float, Optional[float]]:
+            best = val
+            guide = None
+            best_d = snap_dist + 1.0
+            for c in cands:
+                d = abs(float(c) - val)
+                if d <= snap_dist + 1e-9 and d < best_d:
+                    best = float(c)
+                    best_d = d
+                    guide = float(c)
+            return best, guide
+
+        sx, x_guide = _nearest(float(x), x_cands)
+        sy, y_guide = _nearest(float(y), y_cands)
+
+        # 夾在可排範圍內
+        max_x = max(roll_w - margin - w, margin)
+        max_y = max(float(capacity) - h, margin)
+        sx = min(max(sx, margin), max_x)
+        sy = min(max(sy, margin), max_y)
+
+        # 若吸附後碰撞，改找最近不碰撞的候選格點
+        if self._collides(sx, sy, w, h, occupied, demand_group):
+            pairs = []
+            for cx in x_cands:
+                for cy in y_cands:
+                    cx = float(cx)
+                    cy = float(cy)
+                    if cx < margin - 1e-6 or cy < margin - 1e-6:
+                        continue
+                    if cx > max_x + 1e-6 or cy > max_y + 1e-6:
+                        continue
+                    dist = (cx - float(x)) ** 2 + (cy - float(y)) ** 2
+                    pairs.append((dist, cx, cy))
+            pairs.sort(key=lambda t: t[0])
+            for _d, cx, cy in pairs:
+                if not self._collides(cx, cy, w, h, occupied, demand_group):
+                    sx, sy = cx, cy
+                    x_guide, y_guide = cx, cy
+                    break
+
+        guides_x = [x_guide] if x_guide is not None else []
+        guides_y = [y_guide] if y_guide is not None else []
+        return sx, sy, guides_x, guides_y
+
     def pack(
         self,
         demands: List[PieceDemand],

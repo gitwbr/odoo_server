@@ -586,6 +586,34 @@ class MakeIn(models.Model):
        self._ensure_cost_unit_snapshots()
        self.kld_btn()
        self.write({"install_state":"making"}) 
+
+    def _makeom_lines(self):
+        """B 單中來自大圖代工（make_om）的項次。"""
+        self.ensure_one()
+        return self.order_ids.filtered(
+            lambda r: r.checkout_line_id and r.checkout_line_id.is_purchse == 'make_om'
+        )
+
+    def _production_lines(self):
+        """B 單中非代工、需廠內產出的項次。"""
+        self.ensure_one()
+        return self.order_ids - self._makeom_lines()
+
+    def _auto_complete_related_makeom(self):
+        """B 單完成後，同步將對應 G 代工單標為完成。"""
+        MakeOm = self.env['dtsc.makeom']
+        for order in self:
+            if not order._makeom_lines():
+                continue
+            domain = [('install_state', 'not in', ['cancel', 'succ'])]
+            if order.checkout_id:
+                makeoms = MakeOm.search([('checkout_id', '=', order.checkout_id.id)] + domain)
+            else:
+                om_name = ('G' + order.name[1:]) if order.name and order.name[0] == 'B' else order.name
+                makeoms = MakeOm.search([('name', '=', om_name)] + domain)
+            if makeoms:
+                makeoms.write({'install_state': 'succ'})
+
     
     def stock_in(self):
         self._ensure_cost_unit_snapshots()
@@ -614,13 +642,15 @@ class MakeIn(models.Model):
             obj = self.env['dtsc.mpr'].search([('name', '=',install_name)],limit=1)
             if obj:
                 if obj.state == "succ":
-                    self.write({"install_state":"stock_in"})  
+                    self.write({"install_state":"stock_in"}) 
+                    self._auto_complete_related_makeom() 
                 else:
                     raise UserError("請先去扣料單完成扣料動作！")
             else:
                 raise UserError("扣料單不存在請重新生成！")
         else:
-            self.write({"install_state":"stock_in"})  
+            self.write({"install_state":"stock_in"})
+            self._auto_complete_related_makeom() 
                 
             
        

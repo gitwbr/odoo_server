@@ -5,7 +5,7 @@
             <div class="o_print_pool_header d-flex align-items-center justify-content-between px-3 py-2 border-bottom bg-view">
                 <div>
                     <strong>印刷池</strong>
-                    <span class="text-muted ms-2">釘選 · 緩衝池暫存換圖 · 拖動改門幅 · 重新整理重算</span>
+                    <span class="text-muted ms-2">同捲拖移吸附 · 釘選 · 緩衝池 · 拖到頂部改門幅 · 重新整理</span>
                 </div>
                 <div>
                     <button class="btn btn-secondary btn-sm"
@@ -29,7 +29,8 @@
                         拖放「<t t-esc="state.dragLabel"/>」：
                     </span>
                     <div t-if="!state.dragFromBuffer"
-                         class="o_print_pool_dock_item o_print_pool_dock_buffer"
+                         t-att-class="'o_print_pool_dock_item o_print_pool_dock_buffer' + (state.dockHover === 'buffer' ? ' hover' : '')"
+                         data-dock-kind="buffer"
                          t-on-dragover="onDockDragOver"
                          t-on-drop="onBufferDockDrop">
                         <div class="fw-semibold">緩衝池</div>
@@ -39,7 +40,9 @@
                         <span class="text-muted small">沒有其他可放門幅（或正在載入…）</span>
                     </t>
                     <t t-foreach="state.moveTargets" t-as="tgt" t-key="tgt.id">
-                        <div class="o_print_pool_dock_item"
+                        <div t-att-class="'o_print_pool_dock_item' + (state.dockHover === ('mat:' + tgt.id) ? ' hover' : '')"
+                             data-dock-kind="mat"
+                             t-att-data-dock-id="tgt.id"
                              t-on-dragover="onDockDragOver"
                              t-on-drop="(ev) => this.onDockDrop(tgt, ev)">
                             <div class="fw-semibold" t-esc="tgt.name"/>
@@ -336,15 +339,12 @@
                                                  class="o_print_history_divider"
                                                  t-att-style="historyDividerStyle(strip)"
                                                  title="左側已占用｜右側剩餘可排"/>
-                                            <!-- 右側剩餘區：待排圖塊 -->
+                                            <!-- 右側剩餘區：待排圖塊（同捲 pointer 拖移吸附；拖到頂部可改門幅） -->
                                             <t t-foreach="strip.pieces" t-as="piece" t-key="piece.key">
                                                 <div t-att-class="pieceClass(strip, piece)"
                                                      t-att-style="pieceStyle(strip, piece)"
                                                      t-att-title="pieceTitle(piece)"
-                                                     draggable="true"
-                                                     t-on-pointerdown="onPiecePointerDown"
-                                                     t-on-dragstart="(ev) => this.onPieceDragStart(strip, piece, ev)"
-                                                     t-on-dragend="onPieceDragEnd"
+                                                     t-on-pointerdown="(ev) => this.onPiecePointerDown(strip, piece, ev)"
                                                      t-on-click="(ev) => this.onPieceClick(strip, piece, ev)">
                                                     <img t-if="piece.preview_url"
                                                          class="o_print_piece_thumb"
@@ -354,8 +354,7 @@
                                                     <div class="o_print_piece_tools"
                                                          t-att-style="pieceToolsStyle(strip, piece)"
                                                          t-on-click="(ev) => ev.stopPropagation()"
-                                                         t-on-pointerdown="(ev) => ev.stopPropagation()"
-                                                         t-on-dragstart="(ev) => ev.preventDefault()">
+                                                         t-on-pointerdown="(ev) => ev.stopPropagation()">
                                                         <button type="button" class="btn btn-sm"
                                                                 title="水平翻轉"
                                                                 t-on-click="(ev) => this.onPieceTransform(strip, piece, 'flip_h', ev)">⇄</button>
@@ -377,12 +376,15 @@
                                                     <span class="o_print_piece_label" t-esc="piece.label"/>
                                                 </div>
                                             </t>
+                                            <t t-foreach="snapGuideStyles(strip)" t-as="guide" t-key="guide.key">
+                                                <div t-att-class="guide.cls" t-att-style="guide.style"/>
+                                            </t>
                                             <div class="o_print_cutoff" t-att-style="cutoffLineStyle(strip)"/>
                                         </div>
                                     </div>
                                 </div>
                                 <div class="small text-muted mt-1">
-                                    上方標籤=各印刷單號+該單利用率（待生成=紅線內綠塊）　深灰=已占用　綠=將印　紅線=截斷　右側徽章=整卷利用率
+                                    上方標籤=各印刷單號+該單利用率　深灰=已占用　綠=將印　紅線=截斷　拖圖塊可同捲挪位（按圖間距吸附並自動釘選）· 拖到頂部改門幅／緩衝池
                                 </div>
                             </div>
                         </t>

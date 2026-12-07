@@ -125,11 +125,11 @@ class PrintOrder(models.Model):
                 big.append(
                     '<div style="margin-bottom:10px;">'
                     '<div style="font-size:12px;color:#666;margin-bottom:2px;">%s'
-                    '　用料 %.0f mm／門幅 %.0f mm</div>'
+                    '　本單用料 %.0f mm／門幅 %.0f mm</div>'
                     '<div style="overflow-x:auto;max-width:100%%;">%s</div></div>'
                     % (
                         caption,
-                        roll.used_length_mm or 0.0,
+                        roll._content_length_mm(),
                         roll.roll_width_mm or 0.0,
                         roll._build_effect_html(max_w=1100.0, max_h=320.0, min_h=160.0),
                     )

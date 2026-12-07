@@ -4,6 +4,7 @@ from . import product_template
 from . import product_template_make_ori
 from . import makeinline
 from . import checkout_layout
+from . import checkout_layout_file
 from . import print_order
 from . import print_roll
 from . import print_roll_segment

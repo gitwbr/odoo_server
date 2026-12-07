@@ -13,7 +13,7 @@
                     <div class="o_setting_right_pane">
                         <label for="enable_layout_tiff_check"/>
                         <div class="text-muted">
-                            開啟後，訂單確認時會檢查：內部工單/代工 + 捲料項次是否已上傳 TIFF、出血後寬高是否有值。
+                            開啟後：未上傳印刷圖的捲料項次不進印刷池（不擋轉工單）；補傳後自動進池。
                         </div>
                     </div>
                 </div>
